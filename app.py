@@ -1,0 +1,1654 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+app.py —— 「AI 日志 → 多格式导出」本地网页服务（零依赖，纯标准库）
+
+启动：双击 启动.bat，或 python app.py
+地址：http://127.0.0.1:8899
+
+功能：
+  1. 网页界面（static/）
+  2. 代理任意 OpenAI 兼容接口（含图片输入）
+  3. 长期记忆库（增删改查 + AI 抽取）
+  4. 日志库（保存 / 浏览 / 编辑 / 删除）
+  5. 导出 ugnote / markdown / html / txt / docx
+"""
+
+import os
+import sys
+import io
+import json
+import time
+import re
+import shutil
+import tempfile
+import zipfile
+import hashlib
+import threading
+import webbrowser
+import urllib.request
+import urllib.error
+from pathlib import Path
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import quote, urlparse, unquote, parse_qs
+
+sys.path.insert(0, str(Path(__file__).parent))
+import ugnote_lib
+import storage
+import exporters
+import importers
+import wechat
+import qrlib
+
+ROOT = Path(__file__).parent
+STATIC = ROOT / "static"
+OUTPUT = Path(os.environ.get("UGNOTE_OUTPUT_DIR") or (ROOT / "输出"))
+CONV = Path(os.environ.get("UGNOTE_CONV_DIR") or (ROOT / "对话记录"))
+HOST = os.environ.get("UGNOTE_HOST") or "127.0.0.1"
+PORT = int(os.environ.get("UGNOTE_PORT") or 8899)
+OUTPUT.mkdir(parents=True, exist_ok=True)
+
+# 访问密码：UGNOTE_PASSWORD 环境变量可改；默认 123456。设为空字符串则关闭口令
+_PW = os.environ.get("UGNOTE_PASSWORD")
+# 没设置 → 默认密码 123456；显式设成空字符串 → 关闭口令
+AUTH_PASSWORD = "123456" if _PW is None else _PW.strip()
+LOGIN_FAIL = {}      # ip -> (失败次数, 解锁时间)，连错 5 次先锁 60 秒
+COOKIE_NAME = "ugnote_auth"
+COOKIE_MAX_AGE = 30 * 24 * 3600
+AUTH_AGE_DAYS = 30   # 默认：记住这台设备 30 天
+
+
+def cookie_max_age():
+    """按设置算有效期。0=关浏览器就失效；负数=一直记住；其它按天。
+    配合 /api/session 的续期，就是"闲置这么多天才要重输"。"""
+    try:
+        v = int(str(storage.load_config().get("auth_age") or AUTH_AGE_DAYS).strip())
+    except Exception:
+        v = AUTH_AGE_DAYS
+    if v < 0:
+        return 10 * 365 * 86400
+    return v * 86400
+
+
+def auth_token():
+    if not AUTH_PASSWORD:
+        return ""
+    return hashlib.sha256((AUTH_PASSWORD + "|ugnote-studio").encode("utf-8")).hexdigest()[:24]
+
+
+# ---------------------------------------------------------------- AI 调用
+
+def call_chat(base, key, model, messages, temperature=0.7, timeout=180):
+    base = (base or "").rstrip("/")
+    if not base:
+        return None, "API 地址为空"
+    if not model:
+        return None, "模型名为空"
+    url = base + "/chat/completions"
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "stream": False,
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method="POST")
+    req.add_header("Content-Type", "application/json; charset=utf-8")
+    if key:
+        req.add_header("Authorization", "Bearer " + key)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:800]
+        except Exception:
+            pass
+        return None, f"接口返回 {e.code}：{detail}"
+    except urllib.error.URLError as e:
+        return None, f"网络错误：{e.reason}（检查地址/网络/代理）"
+    except Exception as e:
+        return None, f"调用失败：{type(e).__name__} {e}"
+
+    try:
+        content = body["choices"][0]["message"]["content"]
+    except Exception:
+        return None, f"返回结构异常：{json.dumps(body, ensure_ascii=False)[:500]}"
+    if isinstance(content, list):
+        content = "".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in content)
+    return content, None
+
+
+# ---------------------------------------------------------------- 整站备份
+BACKUP_ALLOWED = ("data/", "日志/", "对话记录/")
+BACKUP_TOP = ("manifest.json", "config.json")
+
+
+def _count_json(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return len(data) if isinstance(data, (list, dict)) else 0
+    except Exception:
+        return 0
+
+
+def backup_counts():
+    conv = CONV
+    return {
+        "memories": _count_json(storage.MEM_FILE),
+        "archived": _count_json(storage.MEM_ARCHIVE),
+        "logs": len(list(storage.LOGS.glob("*.md"))),
+        "assets": len([p for p in storage.ASSETS.rglob("*") if p.is_file()]) if storage.ASSETS.exists() else 0,
+        "todos": _count_json(storage.TODO_FILE),
+        "suggestions": _count_json(storage.SUGG_FILE),
+        "conversations": len(list(conv.glob("*.md"))) if conv.exists() else 0,
+    }
+
+
+class SpaceShort(Exception):
+    """输出目录放不下这个包：宁可提前一句人话，也不要传到 90% 才崩"""
+
+    def __init__(self, need, free):
+        self.need = need
+        self.free = free
+
+    def msg(self):
+        return ("磁盘空间不够：这个包 %.0f MB，输出目录只剩 %.0f MB。"
+                "清一点空间或者把数据目录挪到大盘上再试。"
+                % (self.need / 1048576, self.free / 1048576))
+
+
+def build_backup(settings=None, prefix=""):
+    """把记忆、日志（含照片）、待办、建议、对话记录和 AI 配置打成一个 zip"""
+    ts = time.strftime("%Y-%m-%d_%H%M%S")
+    name = f"{prefix}ugnote备份-{ts}.zip"
+    path = OUTPUT / name
+    n = 1
+    while path.exists():          # 同一秒内打两次，别把前一个覆盖掉
+        n += 1
+        name = f"{prefix}ugnote备份-{ts}_{n}.zip"
+        path = OUTPUT / name
+    counts = backup_counts()
+    n_files = 0
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        for f in (storage.MEM_FILE, storage.MEM_ARCHIVE, storage.LOG_INDEX,
+                  storage.TODO_FILE, storage.SUGG_FILE):
+            if f.exists():
+                z.write(f, "data/" + f.name)
+                n_files += 1
+        for p in sorted(storage.LOGS.rglob("*")):
+            if p.is_file():
+                z.write(p, "日志/" + p.relative_to(storage.LOGS).as_posix())
+                n_files += 1
+        if CONV.exists():
+            for p in sorted(CONV.rglob("*")):
+                if p.is_file():
+                    z.write(p, "对话记录/" + p.relative_to(CONV).as_posix())
+                    n_files += 1
+
+        manifest = {
+            "app": "ugnote-studio",
+            "kind": "full-backup",
+            "exportedAt": ts,
+            "counts": counts,
+            "fileCount": n_files,
+        }
+        z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        if settings:
+            z.writestr("config.json",
+                       json.dumps({"settings": settings}, ensure_ascii=False, indent=2))
+
+    return {"file": name, "size": path.stat().st_size, "counts": counts,
+            "url": "/download/" + quote(name)}
+
+
+def restore_backup(src):
+    """还原备份：先给当前数据留一份快照，再按包内文件覆盖/新增
+
+    src 可以是包路径（推荐，1GB 的包也不用整包进内存），也可以是 bytes。
+    包内每个文件都是流式拷到目标，单张大图不会占满内存。
+    """
+    try:
+        zf = zipfile.ZipFile(src)
+    except Exception:
+        return None, "这不是一个 zip 文件"
+
+    with zf:
+        names = zf.namelist()
+        if "manifest.json" not in names:
+            return None, "包里没有 manifest.json，不像本系统的备份包"
+
+        bad = []
+        for n in names:
+            if n.endswith("/"):
+                continue
+            if n in BACKUP_TOP:
+                continue
+            if not n.startswith(BACKUP_ALLOWED) or n.startswith("/") or ".." in Path(n).parts:
+                bad.append(n)
+        if bad:
+            return None, "包里有不该出现的位置：" + "、".join(bad[:3])
+
+        snapshot = ""
+        try:
+            snapshot = build_backup(None, prefix="导入前快照-")["file"]
+        except Exception:
+            snapshot = ""
+
+        written, config = 0, None
+        for n in names:
+            if n.endswith("/") or n == "manifest.json":
+                continue
+            if n == "config.json":
+                try:
+                    config = (json.loads(zf.read(n).decode("utf-8")) or {}).get("settings")
+                except Exception:
+                    config = None
+                continue
+            if n.startswith("data/"):
+                dst = storage.DATA / n[len("data/"):]
+            elif n.startswith("日志/"):
+                dst = storage.LOGS / Path(n[len("日志/"):])
+            else:
+                dst = CONV / Path(n[len("对话记录/"):])
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(n) as src_f, open(dst, "wb") as out:
+                shutil.copyfileobj(src_f, out, 262144)
+            written += 1
+
+    return {"written": written, "counts": backup_counts(), "config": config,
+            "snapshot": snapshot}, None
+
+
+def build_summary_prompt(transcript, mode, memory_ctx, has_images=0, today=None):
+    today = today or time.strftime("%Y-%m-%d")
+    wd = "周" + "一二三四五六日"[time.localtime().tm_wday]
+    mem_block = ""
+    if memory_ctx:
+        mem_block = f"""
+【我已经知道的关于自己的情况（只用来对齐称呼和背景，不要当成今天发生的事）】
+{memory_ctx}
+"""
+    img_rule = ""
+    if has_images:
+        img_rule = """
+【照片】这段对话里我发过图片，编号对应下面的清单。把 `[[IMG:1]]` 这样的标记单独占一行，放在它最该出现的那一段**末尾**（编号和图片一致），照片就跟着那一篇走。一条都不能漏、不能省、不能改成文字描述，也不要自己写 `![]()` 图片语法、不要另开「照片」小节。
+"""
+    return f"""你在替「我」把这次聊的内容整理成日记。下面是我和助手的一段聊天记录，我{mode}的经历、状态和想法都在里面。
+
+【身份】你就是我，用第一人称「我」写，像晚上自己随手记在笔记本上的那种文字。
+
+【第一步：先按日期分篇】
+- 按事情**发生的那天**分篇，不是按"几件事"。同一天聊到的好几件事，写进同一篇，用自然段接着讲下去；只有当日期不同时才分开（昨晚的、前天的、突然想起来的上上周的，各是各的篇）。
+- 同一天里如果有一件事特别大（光它自己就超过 600 字），那就它单独一篇，其余的合并成另一篇。
+- 一次最多 4 篇。真的太碎、没什么内容的事就不写。
+
+【第二步：给每篇定日期】
+- 今天是 {today}（{wd}）。
+- date 填这件事**发生**的那天，不是写日记的今天。我说「昨晚」就用昨天的日期，「前天晚上」用前天。
+- 时间只有模糊说法时（上上周、前阵子、去年冬天），给一个最接近的日期，同时把 approx 填 true。
+- 还没发生的事（后天要出门、下周要去做某事），date 用今天——那是我今天在盘算它。
+- 一律 YYYY-MM-DD。
+
+【第三步：每篇怎么写】
+- title：**日期打头**，后面可以跟几个字概括这件事。格式是「YYYY-MM-DD 短概括」，概括 2~8 个字，别带冒号、别带星期、别写成整句。比如「2026-11-17 送邓邓去郑州」「2026-11-16 火锅」「2026-11-17 日志工坊」；实在概括不出就只写日期「2026-11-03」。
+- content：**一整篇连贯的自述，不分小节**。不要写任何 `#` `##` 小标题（不要「今天在忙的」「最费劲的地方」「行程安排」这种栏目名），也不要写 `- ` 项目符号和 `1. ` 编号——除非真的在列东西（比如两张机票的航班号），才允许用一行一个。
+- 用自然段推进：3~6 段，段与段之间空一行。第一句直接落到具体的事，别用「今天过得挺充实」「总体还算顺利」这种总起句收尾式套话。
+- 段落之间要能接上，允许「说起来」「另外」「顺带」「后来」这类口语衔接，读起来像一个人顺着回忆往下讲，而不是提纲填空。
+- 语气：口语、自然、句子短。禁止转述腔——不要出现「今天聊下来」「准确地说」「从对话中可以看出」「我们聊到了」「目前还在……阶段」，不要写「我告诉助手」「他问我」。
+- 每篇 300~700 字，写到点上，宁短勿注水。
+
+【禁止】
+- 不要生成待办清单，不要 `- [ ]`、不要「待办」「下一步」「记得要做」。这只是一篇记录，不是任务表。
+- 不编造没说的细节、数字、人名。
+- 不用表格、HTML、Mermaid、数学公式、emoji。
+{img_rule}
+{mem_block}
+【输出格式】只输出 JSON 数组，不要任何解释、不要套代码块。正文字符串里需要换行就写 \\n（段落之间用两个 \\n）：
+[{{"date": "2026-11-16", "approx": false, "title": "2026-11-16 火锅", "content": "晚上跟邓邓去吃了火锅…\\n\\n店里人不少…"}}]
+
+【聊天记录】
+{transcript}
+"""
+
+
+
+MEMORY_AUTO_PROMPT = """你是「我」的记忆管家。下面是一段对话，请判断里面哪些关于「我」的事值得存进记忆库。
+
+【已有记忆】格式：`id | 分类 | 内容 | 类型 | 被提到次数`
+{existing}
+
+【必须遵守的四条规则】
+
+① 默认不锁长期
+- term 一律填 "short"。只有下面这类"一辈子都不变"的硬锚点才填 "long"：生日、纪念日、结婚/领证日期、认识多少年、年龄、籍贯老家、亲属关系（谁是我老婆/父母/姐妹）。
+- 工作、公司、项目、住址、体重、健康指标、目标、当前处境——这些都会变，一律 short，哪怕听起来很稳定。
+- 反复提到不会让它变长期，系统会自动给它加权重（这就是它自己的机制，你不用管）。
+
+② 新事实推翻旧事实时必须点名
+- 如果这次说的内容，让某条已有记忆不再成立（"今天办完离职手续了"就推翻"在公司上班"），就把那条的 id 写进 supersedes，同时把更正后的事实作为新的一条输出。
+- 判断标准是"现在是不是还成立"。不成立的旧条必须点名，不能两条冲突的事实同时留在库里。
+- 一条新事实推翻了几条，就全列进去。
+
+③ 说的是过去就不是现状
+- 如果这句话带明确的过去时间——"去年""上个月""以前""当年""小时候""之前那家公司"——那它只是回忆，不是现状变化：**不许** supersedes 任何已有记忆，通常也不用记下来。
+- 例："去年我在 XX 公司上班" → 什么也不用做，返回 []，不要去动"现在在哪上班"的记忆。
+
+④ 复述只加权，不重记
+- 如果这次的某句话等于已有记忆的另一种说法（同一个事实换个措辞），把已有那条的 id 写进 dup，不要再输出一条新的。
+- 真的重复了同一件事，也只写一条带 dup 的，不要堆两条。
+
+【其它要求】
+- 只记跨天仍然成立的事：身份、处境、关系、健康、习惯、偏好、目标、资产、长期在做的事。
+- 跳过：当天的临时安排（"后天送机"）、一次性的情绪、寒暄、天气。
+- 每条 10-40 字，陈述句，尽量具体（带数字、名字、时间跨度）。
+- 最多 5 条，宁缺毋滥；没有值得记的就返回 `[]`。
+- 分类只能是：身份/工作/健康/习惯/偏好/关系/目标/资产/其他
+
+只输出 JSON 数组，不要解释：
+[{"text": "...", "category": "...", "term": "short 或 long", "dup": "已有记忆的id 或 null", "supersedes": ["被推翻的已有记忆id", ...] 或 []}]
+
+【对话记录】
+{transcript}
+"""
+
+
+SUGGEST_PROMPT = """你在帮「我」想接下来可以做的事。下面是我最近的日记标题和长期记忆。
+
+【我最近的日子（按事情时间倒序）】
+{logs}
+
+【关于我的长期记忆】
+{memory}
+
+【要求】
+- 给 3-5 条建议，每条都要跟上面某段具体内容对得上，不要泛泛的鸡汤。
+- 角度可以不同：可以是一项值得学的新技能、一个可以去的地方、一件该纪念或该记住的事、一个对健康/生活有用的动作、一个跟某个人有关的小安排。
+- 每条 8-20 字，动词开头，像给自己的便签。
+- reason 一句话说明为什么，引用到具体细节（比如"你上周说想去郑州"）。
+- type 只能是这六个词，按内容判断，别图省事全填「其他」：
+  技能 = 要动手学/写/做/练的事；地方 = 要去/要吃/要逛的地方；
+  纪念 = 值得拍、记、留住的事；健康 = 身体和作息相关的动作；
+  生活 = 家里、宠物、植物、收拾、备份这类日常；
+  其他 = 以上都不是时才用
+- 3-5 条尽量分属不同类型，不要两条都落在同一类
+- 不要重复已有的记忆，不要给"多喝热水"这种废话，不要给待办式的流水账。
+
+只输出 JSON 数组：
+[{"text": "...", "type": "...", "reason": "..."}]
+
+【我最近的日记】
+{log_bodies}
+"""
+
+
+def build_polish_prompt(text, title=""):
+    return f"""你在帮「我」把已经写好的一篇日记顺一遍。下面是它的标题和正文。
+
+【要做的】
+- 只动口气和句子：把书面腔、总结腔和 AI 味（"总的来说""不难看出""在这个过程中""值得一提"）改掉，换成口语、短句、像晚上自己随手记的。
+- 理顺前后顺序和衔接，删掉重复、空话、明显凑字数的句子。
+- 错别字、标点、断句顺手修掉。
+- 一律第一人称「我」。不改事实：人名、地名、数字、时间、情绪都别动，不许新增原文没有的事。
+- 原文里的 Markdown 图片 ![](路径) 原样保留、位置别挪；不加小标题、不加项目符号、不加待办。
+
+【长度】改完跟原文差不多，上下浮动不超过 10%，不许扩写。
+
+【输出】只输出 JSON，不要解释、不要代码块：
+{{"title": "改好的标题；原文标题没日期就照抄原样", "content": "改好的正文，换行写成 \\n，段落之间两个 \\n"}}
+
+【原来的标题】
+{title or "（没有标题）"}
+
+【原来的正文】
+{text}
+"""
+
+
+def parse_drafts(text):
+    """解析多篇日记 JSON；解析不出来返回 None，交给单篇兜底"""
+    if not text:
+        return None
+    t = text.strip()
+    t = re.sub(r"^```[a-zA-Z]*\s*", "", t)
+    t = re.sub(r"\s*```$", "", t)
+    s, e = t.find("["), t.rfind("]")
+    if s < 0 or e <= s:
+        return None
+    try:
+        arr = json.loads(t[s:e + 1])
+    except Exception:
+        return None
+    if not isinstance(arr, list) or not arr:
+        return None
+
+    out = []
+    for it in arr[:6]:
+        if not isinstance(it, dict):
+            continue
+        body = (it.get("content") or it.get("body") or "").strip()
+        title = (it.get("title") or "").strip()
+        if not body and not title:
+            continue
+        day = (it.get("date") or it.get("eventDate") or "").strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+            m = re.search(r"(20\d{2}-\d{2}-\d{2})", title)
+            day = m.group(1) if m else time.strftime("%Y-%m-%d")
+        out.append({"date": day, "approx": bool(it.get("approx")),
+                    "title": title or day, "content": body})
+    return out or None
+
+
+def parse_json_array(text):
+    """从可能带噪声的回复里抠出 JSON 数组"""
+    if not text:
+        return []
+    t = text.strip()
+    t = re.sub(r"^```[a-zA-Z]*\s*", "", t)
+    t = re.sub(r"\s*```$", "", t)
+    start = t.find("[")
+    end = t.rfind("]")
+    if start < 0 or end <= start:
+        return []
+    try:
+        arr = json.loads(t[start:end + 1])
+    except Exception:
+        return []
+    if not isinstance(arr, list):
+        return []
+    out = []
+    for it in arr:
+        if isinstance(it, str) and it.strip():
+            out.append({"text": it.strip(), "category": "其他"})
+        elif isinstance(it, dict) and (it.get("text") or "").strip():
+            out.append({"text": it["text"].strip(),
+                        "category": it.get("category") or "其他",
+                        "term": it.get("term") or "short",
+                        "dup": it.get("dup"),
+                        "supersedes": it.get("supersedes") or []})
+    return out
+
+# ---------------------------------------------------------------- HTTP 服务
+
+CT = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".txt": "text/plain; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
+}
+
+
+# ---------------- 微信通道（iLink Bot，个人微信扫码绑定） ----------------
+WX_CONV_FILE = storage.DATA / "wechat_conv.json"
+
+
+def _truthy(v):
+    return str(v or "").strip().lower() in ("1", "true", "yes", "on")
+
+WX_SYS_PROMPT = """你是用户微信里的日记助手。用户会在微信里随口说今天发生了什么、想到什么、心情怎么样。
+
+要求：
+1. 微信聊天场景，回复要短，通常不超过 300 字，口语化，像朋友接话。
+2. 不要标题、不要表格、不要代码块、不要清单，不要堆表情。
+3. 他只是在聊的时候，你顺着聊、该追问就追问；他明确说「记一下／写下来」才给他整理成一段文字。
+4. 他问起以前写过的东西，用下面给的日志目录去找；找不到就直说没写过。
+5. 如果需要看图片、看完整界面、改日志，提醒他去网页。
+6. 不要每次都用「今天过得怎么样」「今天发生了什么」这种开场，也别反复问同一类问题——顺着上面聊过的内容往下走。"""
+
+
+def _wx_sys_prompt(cfg):
+    """基础提示词 + 用户自定义人格。人格只改说话的味道，不改硬规则"""
+    persona = (cfg.get("wx_persona") or "").strip()
+    if not persona:
+        return WX_SYS_PROMPT
+    return ("【说话的人格设定】下面这段是用户自己写的人格，语气、称呼、口头习惯都照它来；"
+            "和后面的规则冲突时，以人格为准，但「短、口语、别堆格式」这条不变。\n\n"
+            + persona + "\n\n" + WX_SYS_PROMPT)
+
+
+def _wx_history():
+    try:
+        data = json.loads(WX_CONV_FILE.read_text("utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _wx_save_history(items):
+    try:
+        WX_CONV_FILE.write_text(
+            json.dumps(items[-20:], ensure_ascii=False, indent=1), "utf-8")
+    except Exception:
+        pass
+
+
+def wx_chat(text):
+    """微信来的一条消息 → 回一段文本。同步执行，由 wechat.Manager 的工作线程调用"""
+    cfg = storage.load_config()
+    base = cfg.get("base") or ""
+    key = cfg.get("key") or ""
+    model = cfg.get("model") or ""
+    if not (base and key and model):
+        return "还没配 AI：打开网页 → 设置，把接口地址、Key、模型填上，我才能说话。"
+
+    sys_prompt = _wx_sys_prompt(cfg)
+    try:
+        ctx = storage.log_context(text)
+        block = storage.log_context_block(ctx)
+        if block:
+            sys_prompt += "\n\n" + block
+    except Exception:
+        pass
+
+    history = _wx_history()
+    history.append({"role": "user", "content": text})
+    messages = [{"role": "system", "content": sys_prompt}] + history[-12:]
+
+    content, err = call_chat(base, key, model, messages, 0.6, 180)
+    if err:
+        return "刚才没答上来：" + err
+
+    history.append({"role": "assistant", "content": content})
+    _wx_save_history(history)
+    return content
+
+
+def wx_proactive():
+    """到点主动找用户聊一句：先把今天的记录提炼成日记，再起个具体的话头"""
+    try:
+        wx_digest(date=time.strftime("%Y-%m-%d"))   # 已提炼过的会直接跳过
+    except Exception:
+        pass
+
+    cfg = storage.load_config()
+    base = cfg.get("base") or ""
+    key = cfg.get("key") or ""
+    model = cfg.get("model") or ""
+    if not (base and key and model):
+        return ""
+
+    bits = []
+    try:
+        logs = storage.list_logs()[:5]
+        if logs:
+            bits.append("最近写过的几篇：" + "；".join(
+                "%s %s" % (l.get("date") or "", l.get("title") or "") for l in logs))
+    except Exception:
+        pass
+    try:
+        mems = [m.get("text") for m in storage.list_memories()[:8] if m.get("text")]
+        if mems:
+            bits.append("记着的事：" + "；".join(mems))
+    except Exception:
+        pass
+
+    sys_prompt = _wx_sys_prompt(cfg) + """
+
+现在是它主动开口的时候（用户没在说话）。请起一句话头：
+- 只发一句，30 字以内，像朋友忽然想起他，随口问一句。
+- 最好挂在上面的具体事上（某篇日志里的事、某个记着的目标、身体状况、他提过的计划），别泛泛地问"最近怎么样"。
+- 不要问候式套话，不要解释你为什么发这条。"""
+    if bits:
+        sys_prompt += "\n\n" + "\n".join(bits)
+
+    content, err = call_chat(base, key, model,
+                             [{"role": "system", "content": sys_prompt},
+                              {"role": "user", "content": "（起个话头）"}], 0.9, 120)
+    if err:
+        return ""
+    return (content or "").strip()[:300]
+
+
+STA = Path(__file__).resolve().parent / "static"
+wechat.AVATAR_PATH = str(STA / "avatar-ai.jpg")     # 绑定时发到微信的那张头像
+WX = wechat.Manager(storage.DATA, on_message=lambda t, m: wx_chat(t))
+WX.on_proactive = wx_proactive
+
+
+# ---------------- 微信记录 → 日记（一天一次，绝不重复提炼） ----------------
+WX_DIGEST_FILE = storage.DATA / "wx_digest.json"
+WX_MIN_UTTER = 3          # 一天至少聊这么多句才值得写
+
+WX_DIGEST_PROMPT = """把用户今天在微信里聊天的内容，整理成一篇他自己的日记。
+
+要求：
+1. 第一人称，用「我」，像他自己写的；不要「用户说」这种第三人称。
+2. 只写对话里真实出现过的事、想法、情绪，没提到的不许编。
+3. 按事情分段，二到四段；不要逐句复述、不要流水账、不要写成对话体。
+4. 口语照原样留着，别改成书面腔；不确定的时间别写死。
+5. 直接给正文 markdown：不要标题行（标题系统另加），不要解释你在做什么。"""
+
+
+def _digest_state():
+    try:
+        d = json.loads(WX_DIGEST_FILE.read_text("utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _digest_save(st):
+    try:
+        tmp = WX_DIGEST_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1), "utf-8")
+        tmp.replace(WX_DIGEST_FILE)
+    except Exception:
+        pass
+
+
+def wx_digest(date=None, force=False):
+    """把微信记录整理成日记。
+    date=None → 把还没提炼的日子补上（最多 3 天）；force=True 才允许重提炼。"""
+    cfg = storage.load_config()
+    base, key, model = cfg.get("base") or "", cfg.get("key") or "", cfg.get("model") or ""
+    if not (base and key and model):
+        return {"ok": False, "error": "还没配 AI，提炼不了"}
+
+    st = _digest_state()
+    if date:
+        days = [date]
+    else:
+        days = [d for d in WX.inbox_days() if d not in st][-3:]
+    if not days:
+        return {"ok": True, "results": [], "note": "没有待提炼的日子"}
+
+    out = []
+    for d in days:
+        if d in st and not force:
+            out.append({"date": d, "skip": "这天已经提炼过了，不重复写"})
+            continue
+        msgs = WX.day_msgs(d)
+        users = [m for m in msgs if m.get("role") == "user"]
+        if len(users) < WX_MIN_UTTER:
+            out.append({"date": d, "skip": "只聊了 %d 句，先攒着" % len(users)})
+            continue
+
+        lines = []
+        for m in msgs[-200:]:
+            who = "我" if m.get("role") == "user" else "AI"
+            lines.append("%s：%s" % (who, (m.get("text") or "").replace("\n", " ")))
+        convo = "\n".join(lines)
+
+        content, err = call_chat(base, key, model,
+                                 [{"role": "system", "content": WX_DIGEST_PROMPT},
+                                  {"role": "user", "content": "日期：%s\n\n%s" % (d, convo)}],
+                                 0.7, 180)
+        if err:
+            out.append({"date": d, "error": err})
+            continue
+        content = (content or "").strip()
+        if not content:
+            out.append({"date": d, "error": "AI 返回空"})
+            continue
+
+        title = "微信 · " + d
+        res = storage.save_log(title, content, tags=["微信"], event_date=d)
+        lid = (res or {}).get("id") or title
+        st[d] = {"at": int(time.time()), "log": lid, "n": len(users)}
+        _digest_save(st)
+        out.append({"date": d, "ok": True, "title": title, "id": lid, "n": len(users)})
+
+    return {"ok": True, "results": out}
+
+
+def _digest_clock():
+    """每天到点提炼一次；启动时补上没提炼的日子"""
+    threading.Thread(target=_digest_boot, daemon=True).start()
+    last = ""
+    while True:
+        try:
+            cfg = storage.load_config()
+            hour = int(float(cfg.get("wx_digest_hour") or 22))
+            today = time.strftime("%Y-%m-%d")
+            if time.localtime().tm_hour >= hour and last != today and today not in _digest_state():
+                last = today
+                wx_digest(date=today)
+        except Exception:
+            pass
+        time.sleep(240)
+
+
+def _digest_boot():
+    time.sleep(8)          # 别跟启动抢资源
+    try:
+        wx_digest()        # 补前天 / 昨天没提炼的
+    except Exception:
+        pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "UGNOTEStudio/2.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # -------- 工具
+    def _sec_headers(self):
+        """所有响应统一的安全头"""
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "no-referrer")
+
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self._sec_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json_cookie(self, obj, code=200):
+        """登录成功：带 Set-Cookie"""
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Set-Cookie", self._cookie_value())
+        self._sec_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _cookie_value(self):
+        """HttpOnly 挡住脚本偷 cookie；走 HTTPS（含反代）时再加 Secure"""
+        https = (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
+        sec = cookie_max_age()
+        parts = [f"{COOKIE_NAME}={auth_token()}", "Path=/"]
+        if sec > 0:      # 0 就不带 Max-Age，等于关掉浏览器就失效
+            parts.append(f"Max-Age={sec}")
+        parts += ["SameSite=Lax", "HttpOnly"]
+        if https:
+            parts.append("Secure")
+        return "; ".join(parts)
+
+    def _authed(self):
+        if not AUTH_PASSWORD:
+            return True
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == COOKIE_NAME and v == auth_token():
+                return True
+        return False
+
+    def _allow(self, p):
+        """公开路径放行，其余要 cookie"""
+        if p in ("/", "/index.html", "/h5", "/h5.html", "/favicon.ico", "/api/health", "/api/session", "/api/login"):
+            return True
+        if p.startswith("/static/"):
+            return True
+        if self._authed():
+            return True
+        self._json({"ok": False, "error": "需要登录", "needLogin": True}, 401)
+        return False
+
+    def _bytes(self, data, filename, extra=None):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header(
+            "Content-Disposition",
+            f"attachment; filename=\"export.bin\"; filename*=UTF-8''{quote(filename)}",
+        )
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _file(self, path, ctype=None, extra=None):
+        """从磁盘流式发出：几百 MB 的导出包 / 备份包也不整个读进内存"""
+        if not path.exists() or not path.is_file():
+            self._json({"error": "not found"}, 404)
+            return
+        size = path.stat().st_size
+        ctype = ctype or CT.get(path.suffix.lower(), "application/octet-stream")
+        dl = ctype == "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(size))
+        if dl:
+            self.send_header(
+                "Content-Disposition",
+                f"attachment; filename=\"export.bin\"; filename*=UTF-8''{quote(path.name)}",
+            )
+        self.send_header("Cache-Control", "no-store")
+        self._sec_headers()
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        with open(path, "rb") as f:
+            shutil.copyfileobj(f, self.wfile, 1 << 20)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _path_id(self, prefix):
+        """从 /api/xxx/<id> 里取 id，支持 URL 编码的中文"""
+        p = urlparse(self.path).path
+        if p.startswith(prefix):
+            rest = p[len(prefix):].strip("/")
+            return unquote(rest) if rest else ""
+        return ""
+
+    # -------- GET
+    def do_GET(self):
+        p = urlparse(self.path).path
+        if not self._allow(p):
+            return
+        if p in ("/", "/index.html"):
+            # 手机/平板直接给 H5（底部有页签），电脑给 PC 版
+            ua = (self.headers.get("User-Agent") or "").lower()
+            if p == "/" and any(k in ua for k in ("iphone", "ipad", "ipod", "android", "mobile", "harmony")):
+                self._file(STATIC / "h5.html")
+            else:
+                self._file(STATIC / "index.html")
+        elif p in ("/h5", "/h5.html"):
+            self._file(STATIC / "h5.html")
+        elif p == "/favicon.ico":
+            self._file(STATIC / "favicon.ico")
+        elif p.startswith("/static/"):
+            name = unquote(p[len("/static/"):])
+            f = (STATIC / name).resolve()
+            try:
+                f.relative_to(STATIC.resolve())
+            except ValueError:
+                self._json({"error": "not found"}, 404)   # 防 ../ 穿越读 data、日志、源码
+                return
+            self._file(f)
+        elif p == "/api/health":
+            self._json({"ok": True, "time": int(time.time()),
+                        "authRequired": bool(AUTH_PASSWORD)})
+        elif p == "/api/session":
+            data = {"ok": True, "authRequired": bool(AUTH_PASSWORD),
+                    "authed": self._authed()}
+            # 已登录就顺手把 cookie 有效期往后推，实现"闲置超时才重登"
+            if AUTH_PASSWORD and data["authed"]:
+                self._json_cookie(data)
+            else:
+                self._json(data)
+        elif p == "/api/wechat":
+            self._json({"ok": True, **WX.status()})
+        elif p == "/api/wechat/log":
+            qs = parse_qs(urlparse(self.path).query)
+            n = int((qs.get("n") or ["60"])[0] or 60)
+            self._json({"ok": True, "items": WX.log_tail(n),
+                        "file": str(getattr(WX, "log_file", ""))})
+        elif p == "/api/wechat/qr":
+            try:
+                self._json({"ok": True, **wechat.get_qrcode()})
+            except Exception as e:
+                self._json({"ok": False, "error": str(e)}, 502)
+        elif p == "/api/wechat/qr/status":
+            qs = parse_qs(urlparse(self.path).query)
+            q = (qs.get("qrcode") or [""])[0]
+            if not q:
+                self._json({"ok": False, "error": "缺 qrcode"}, 400)
+                return
+            try:
+                st = wechat.poll_qrcode(q, timeout=40)
+            except Exception as e:
+                self._json({"ok": False, "error": str(e)}, 502)
+                return
+            if st.get("status") == "confirmed":
+                WX.bind(st)
+            self._json({"ok": True, "status": st.get("status"),
+                        "bound": bool(WX.cred.get("token")),
+                        "botId": st.get("bot_id") or WX.cred.get("bot_id") or ""})
+        elif p == "/api/qrcode.svg":
+            qs = parse_qs(urlparse(self.path).query)
+            text = (qs.get("text") or [""])[0]
+            if not text:
+                self._json({"ok": False, "error": "缺 text"}, 400)
+                return
+            try:
+                svg = qrlib.svg(text, scale=8, border=4)
+            except Exception as e:
+                self._json({"ok": False, "error": str(e)}, 400)
+                return
+            body = svg.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self._sec_headers()
+            self.end_headers()
+            self.wfile.write(body)
+        elif p == "/api/settings":
+            self._json({"ok": True, "settings": storage.load_config()})
+        elif p == "/api/todos":
+            self._json({"ok": True, "items": storage.list_todos()})
+        elif p == "/api/suggestions":
+            self._json({"ok": True, "items": storage.list_suggestions()})
+        elif p == "/api/memories":
+            self._json({"ok": True, "items": storage.list_memories()})
+        elif p.startswith("/media/"):
+            rel = unquote(p[len("/media/"):])
+            f = storage.media_file(rel)
+            if not f:
+                self._json({"error": "not found"}, 404)
+            else:
+                self._file(f)
+        elif p == "/api/memories/archived":
+            self._json({"ok": True, "items": storage.archived_memories()})
+        elif p == "/api/logs":
+            qs = parse_qs(urlparse(self.path).query)
+            q = (qs.get("q") or [""])[0].strip()
+            frm = (qs.get("from") or [""])[0].strip()
+            to = (qs.get("to") or [""])[0].strip()
+            if q or frm or to:
+                self._json({"ok": True, **storage.search_logs(q, frm, to)})
+            else:
+                self._json({"ok": True, "items": storage.list_logs()})
+        elif p.startswith("/api/logs/"):
+            lid = self._path_id("/api/logs/")
+            md = storage.get_log(lid)
+            if md is None:
+                self._json({"ok": False, "error": "日志不存在"}, 404)
+            else:
+                self._json({"ok": True, "id": lid, "content": md})
+        elif p == "/api/outputs":
+            files = sorted(
+                [f.name for f in OUTPUT.glob("*") if f.is_file()],
+                key=lambda s: (OUTPUT / s).stat().st_mtime, reverse=True)
+            self._json({"ok": True, "files": files[:50]})
+        elif p.startswith("/download/"):
+            name = Path(unquote(p[len("/download/"):])).name
+            self._file(OUTPUT / name, "application/octet-stream")
+        else:
+            self._json({"error": "not found"}, 404)
+
+    # -------- POST
+    def do_POST(self):
+        p = urlparse(self.path).path
+        if not self._allow(p):
+            return
+        try:
+            route = {
+                "/api/login": self.h_login,
+                "/api/settings": self.h_settings_save,
+                "/api/chat": self.h_chat,
+                "/api/summarize": self.h_summarize,
+                "/api/memories": self.h_memory_add,
+                "/api/memories/extract": self.h_memory_auto,
+                "/api/memories/auto": self.h_memory_auto,
+                "/api/memories/unlock-all": self.h_memory_unlock_all,
+                "/api/logs": self.h_log_save,
+                "/api/logs/save-batch": self.h_log_save_batch,
+                "/api/logs/polish": self.h_log_polish,
+                "/api/logs/import": self.h_logs_import,
+                "/api/export": self.h_export,
+                "/api/backup/export": self.h_backup_export,
+                "/api/backup/import": self.h_backup_import,
+                "/api/todos": self.h_todo_add,
+                "/api/suggestions/generate": self.h_suggest_generate,
+                "/api/wechat/unbind": self.h_wx_unbind,
+                "/api/wechat/probe": self.h_wx_probe,
+                "/api/wechat/avatar": self.h_wx_avatar,
+                "/api/wechat/digest": self.h_wx_digest,
+            }.get(p)
+            if route:
+                route()
+            elif p.startswith("/api/logs/") and p.endswith("/assets"):
+                self.h_log_image()
+            elif p.startswith("/api/suggestions/"):
+                rest = p[len("/api/suggestions/"):].strip("/")
+                sid = unquote(rest.split("/")[0]) if rest else ""
+                act = rest.split("/")[1] if len(rest.split("/")) > 1 else ""
+                if act == "accept":
+                    todo = storage.accept_suggestion(sid)
+                    self._json({"ok": bool(todo), "todo": todo})
+                elif act == "drop":
+                    self._json({"ok": bool(storage.drop_suggestion(sid))})
+                else:
+                    self._json({"ok": False, "error": "not found"}, 404)
+            else:
+                self._json({"ok": False, "error": "not found"}, 404)
+        except Exception as e:
+            self._json({"ok": False, "error": f"服务端异常：{type(e).__name__} {e}"}, 500)
+
+    # -------- PUT / DELETE
+    def do_PUT(self):
+        p = urlparse(self.path).path
+        if not self._allow(p):
+            return
+        d = self._body()
+        try:
+            if p.startswith("/api/memories/"):
+                mid = self._path_id("/api/memories/")
+                item = storage.update_memory(mid, d.get("text"), d.get("category"),
+                                             d.get("weight"), d.get("term"))
+                if not item:
+                    self._json({"ok": False, "error": "记忆不存在"}, 404)
+                else:
+                    self._json({"ok": True, "item": item})
+            elif p.startswith("/api/logs/"):
+                lid = self._path_id("/api/logs/")
+                res = storage.update_log(lid,
+                                         title=d.get("title"),
+                                         markdown=d.get("content"),
+                                         event_date=d.get("eventDate"))
+                self._json({"ok": True, "item": res})
+            elif p.startswith("/api/todos/"):
+                tid = self._path_id("/api/todos/")
+                # done / text / note：谁传了改谁；done 传 null 表示「切换完成状态」
+                done = None
+                if "done" in d:
+                    done = d["done"]
+                    if done is None:
+                        cur = next((x for x in storage.list_todos() if x.get("id") == tid), None)
+                        done = (not cur.get("done")) if cur else None
+                item = storage.update_todo(tid, done=done,
+                                           text=d.get("text"), note=d.get("note"))
+                self._json({"ok": bool(item), "item": item})
+            else:
+                self._json({"ok": False, "error": "not found"}, 404)
+        except Exception as e:
+            self._json({"ok": False, "error": f"服务端异常：{type(e).__name__} {e}"}, 500)
+
+    def do_DELETE(self):
+        p = urlparse(self.path).path
+        if not self._allow(p):
+            return
+        try:
+            if p.startswith("/api/memories/"):
+                mid = self._path_id("/api/memories/")
+                self._json({"ok": storage.delete_memory(mid)})
+            elif p.startswith("/api/logs/"):
+                lid = self._path_id("/api/logs/")
+                self._json({"ok": storage.delete_log(lid)})
+            elif p.startswith("/api/todos/"):
+                tid = self._path_id("/api/todos/")
+                self._json({"ok": storage.delete_todo(tid)})
+            else:
+                self._json({"ok": False, "error": "not found"}, 404)
+        except Exception as e:
+            self._json({"ok": False, "error": f"服务端异常：{type(e).__name__} {e}"}, 500)
+
+    # ------------- AI 配置（存服务端，电脑和手机共用同一份）
+    def h_settings_save(self):
+        d = self._body()
+        raw = d.get("settings") if isinstance(d.get("settings"), dict) else d
+        cfg = storage.load_config()
+        for k in storage.CONFIG_FIELDS:
+            if k in raw:
+                v = raw[k]
+                cfg[k] = "" if v is None else str(v)
+        storage.save_config(cfg)
+        try:      # 主动消息的开关/间隔改完立刻生效，不用重启
+            WX.configure({"enabled": _truthy(cfg.get("wx_proactive")),
+                          "min": cfg.get("wx_gap_min") or 2,
+                          "max": cfg.get("wx_gap_max") or 6})
+        except Exception:
+            pass
+        self._json({"ok": True, "settings": cfg})
+
+    # ------------- 登录
+    def h_login(self):
+        d = self._body()
+        pwd = str(d.get("password") or "")
+        ip = self.client_address[0]
+        now = time.time()
+        cnt, until = LOGIN_FAIL.get(ip, (0, 0))
+        if until > now:
+            left = int(until - now) + 1
+            self._json({"ok": False,
+                        "error": f"密码连错太多次，{left} 秒后再试"}, 429)
+            return
+        if not AUTH_PASSWORD or pwd == AUTH_PASSWORD:
+            LOGIN_FAIL.pop(ip, None)
+            self._json_cookie({"ok": True, "authRequired": bool(AUTH_PASSWORD)})
+        else:
+            cnt += 1
+            if cnt >= 5:                     # 连错 5 次锁一分钟，再错就继续翻倍
+                wait = 60 if cnt == 5 else min(600, 60 * (cnt - 4))
+                LOGIN_FAIL[ip] = (cnt, now + wait)
+            else:
+                LOGIN_FAIL[ip] = (cnt, 0)
+            time.sleep(0.6)   # 稍微拖慢暴力试密码
+            self._json({"ok": False, "error": "密码不对"}, 403)
+
+    # ------------- 待办
+    def h_todo_add(self):
+        d = self._body()
+        item = storage.add_todo(d.get("text", ""), d.get("source") or "manual", d.get("note") or "")
+        if not item:
+            self._json({"ok": False, "error": "内容为空"})
+        else:
+            self._json({"ok": True, "item": item})
+
+    # ------------- AI 建议
+    def h_suggest_generate(self):
+        d = self._body()
+        logs = storage.list_logs()[:8]
+        log_lines = "\n".join(f"- {it.get('day','')} {it['title']}" for it in logs) or "（还没有日志）"
+        bodies = []
+        for it in logs[:4]:
+            md = storage.get_log(it["id"]) or ""
+            bodies.append(f"## {it['title']}\n{md[:600]}")
+        body_txt = "\n\n".join(bodies) or "（还没有日志）"
+        prompt = (SUGGEST_PROMPT
+                  .replace("{logs}", log_lines)
+                  .replace("{memory}", storage.memory_context(limit=20) or "（空）")
+                  .replace("{log_bodies}", body_txt))
+        content, err = call_chat(
+            *self._ai(d),
+            [{"role": "user", "content": prompt}], 0.7)
+        if err:
+            self._json({"ok": False, "error": err})
+            return
+        raw = parse_json_array(content)
+        cands = []
+        for c in raw:
+            cands.append({"text": c.get("text", ""), "type": c.get("type") or "其他",
+                          "reason": c.get("reason", "")})
+        items = storage.save_suggestions(cands)
+        self._json({"ok": True, "items": items})
+
+    # -------- 具体处理
+    def _ai(self, d):
+        """请求里带的 AI 配置优先；没带就用服务端存的那份（多设备同一套）"""
+        cfg = storage.load_config()
+        return (d.get("base") or cfg.get("base") or "",
+                d.get("key") or cfg.get("key") or "",
+                d.get("model") or cfg.get("model") or "")
+
+    def _last_user_text(self, messages, limit=2, cap=400):
+        """取最近几条用户发言，拿来在日志库里找相关的旧日记"""
+        got = []
+        for m in reversed(messages or []):
+            if m.get("role") != "user":
+                continue
+            c = m.get("content")
+            if isinstance(c, list):
+                c = " ".join(p.get("text") or "" for p in c if isinstance(p, dict))
+            got.append(str(c or ""))
+            if len(got) >= limit:
+                break
+        return " ".join(reversed(got))[:cap]
+
+    def _with_log_context(self, messages, question):
+        """把日志目录 + 相关旧日记追加进 system，返回 (messages, ctx)"""
+        ctx = storage.log_context(question)
+        block = storage.log_context_block(ctx)
+        if not block:
+            return messages, ctx
+        ms = [dict(m) for m in (messages or [])]
+        done = False
+        for m in ms:
+            if m.get("role") == "system":
+                m["content"] = (m.get("content") or "") + "\n\n" + block
+                done = True
+                break
+        if not done:
+            ms.insert(0, {"role": "system", "content": block})
+        return ms, ctx
+
+    def h_chat(self):
+        d = self._body()
+        messages = d.get("messages") or []
+        ctx = {"refs": [], "total": 0}
+        if d.get("useLogs", True):
+            q = self._last_user_text(messages)
+            if q.strip():
+                messages, ctx = self._with_log_context(messages, q)
+        content, err = call_chat(
+            *self._ai(d),
+            messages, float(d.get("temperature", 0.7)),
+            int(d.get("timeout", 180)),
+        )
+        if err:
+            self._json({"ok": False, "error": err})
+        else:
+            self._json({"ok": True, "content": content,
+                        "logRefs": ctx.get("refs") or [],
+                        "logTotal": ctx.get("total") or 0})
+
+    def h_summarize(self):
+        d = self._body()
+        transcript = d.get("transcript") or ""
+        raw_imgs = d.get("images") or []
+        slug = "log_" + time.strftime("%Y%m%d_%H%M%S")
+
+        saved = []
+        for i, im in enumerate(raw_imgs[:8], 1):
+            url = (im or {}).get("dataUrl") or (im or {}).get("data_url") or ""
+            rel = storage.save_image(url, slug, i)
+            if rel:
+                saved.append({"rel": rel, "text": ((im or {}).get("text") or "").strip()})
+
+        prompt = build_summary_prompt(transcript, d.get("mode") or "今天",
+                                      storage.memory_context(), len(saved),
+                                      time.strftime("%Y-%m-%d"))
+        if saved:
+            lines = [f"图{i}｜发这张图时我说的是：「{s['text'] or '（没配文字）'}」"
+                     for i, s in enumerate(saved, 1)]
+            prompt += "\n【我这次发的图】\n" + "\n".join(lines)
+
+        if saved:
+            parts = [{"type": "text", "text": prompt}]
+            for im in raw_imgs[:8]:
+                url = (im or {}).get("dataUrl") or (im or {}).get("data_url") or ""
+                if url:
+                    parts.append({"type": "image_url", "image_url": {"url": url}})
+            messages = [{"role": "user", "content": parts}]
+        else:
+            messages = [{"role": "user", "content": prompt}]
+
+        content, err = call_chat(
+            *self._ai(d),
+            messages, float(d.get("temperature", 0.5)),
+        )
+        if err:
+            self._json({"ok": False, "error": err})
+            return
+
+        # AI 按「事」拆成一篇或几篇；解析不出来就整段当一篇
+        drafts = parse_drafts(content)
+        if not drafts:
+            raw = content.strip()
+            m = re.search(r"^#\s+(.+)$", raw, re.M)
+            title = m.group(1).strip() if m else ""
+            body = re.sub(r"^#\s+.+\n?", "", raw, count=1).strip() if m else raw
+            dm = re.search(r"(20\d{2}-\d{2}-\d{2})", (title or raw[:200]))
+            drafts = [{"date": dm.group(1) if dm else time.strftime("%Y-%m-%d"),
+                       "approx": False, "title": title or "今天", "content": body}]
+
+        # 把 [[IMG:n]] 换成真实相对路径；模型没插标记就放到第一篇文末
+        used = {"n": 0}
+
+        def repl(m):
+            idx = int(m.group(1))
+            if 1 <= idx <= len(saved):
+                used["n"] += 1
+                # 前后留空行：图片自成一段，不跟文字挤在同一行
+                return f"\n\n![]({saved[idx - 1]['rel']})\n\n"
+            return ""
+
+        for dr in drafts:
+            body = dr["content"]
+            # 模型偶尔还是会写小标题/待办勾选框，这里兜底清掉，保证是一篇连贯自述
+            body = re.sub(r"^#{1,6}\s+.*$", "", body, flags=re.M)
+            body = re.sub(r"^\s*[-*]\s*\[[ xX]\]\s*.*$", "", body, flags=re.M)
+            body = re.sub(r"\[\[\s*IMG\s*[:：]?\s*(\d+)\s*\]\]", repl, body)
+            body = re.sub(r"\n{3,}", "\n\n", body)
+            dr["content"] = body.strip()
+        if saved and used["n"] == 0:
+            drafts[0]["content"] = (drafts[0]["content"].rstrip()
+                                    + "\n\n" + "\n\n".join(f"![]({s['rel']})" for s in saved) + "\n")
+
+        self._json({"ok": True, "drafts": drafts, "eventDate": drafts[0]["date"],
+                    "images": [s["rel"] for s in saved], "slug": slug})
+
+    # ------------- 微信
+    def h_wx_unbind(self):
+        WX.unbind()
+        self._json({"ok": True})
+
+    def h_wx_probe(self):
+        d = self._body()
+        res = WX.send_probe(d.get("text") or "测试：微信通道已经接通")
+        self._json(res)
+
+    def h_wx_avatar(self):
+        """把「改名字 + 换头像」那段发到微信，带图"""
+        self._json(WX.send_avatar_intro())
+
+    def h_wx_digest(self):
+        d = self._body()
+        self._json(wx_digest(date=(d.get("date") or "").strip() or None,
+                             force=bool(d.get("force"))))
+
+    def h_memory_add(self):
+        d = self._body()
+        item = storage.add_memory(d.get("text", ""), d.get("category") or "其他",
+                                  d.get("source") or "手动", d.get("term") or "short")
+        if not item:
+            self._json({"ok": False, "error": "内容为空"})
+        else:
+            self._json({"ok": True, "item": item})
+
+    def h_memory_unlock_all(self):
+        """把所有锁着长期的记忆统一改成短期"""
+        n = storage.unlock_all()
+        self._json({"ok": True, "unlocked": n, "total": len(storage.list_memories(prune=False))})
+
+    def h_memory_auto(self):
+        """自动记忆：判断 + 直接写入（相似的自动续命）"""
+        d = self._body()
+        transcript = d.get("transcript") or ""
+        if len(transcript.strip()) < 60:
+            self._json({"ok": True, "added": [], "bumped": [], "skipped": "对话太短"})
+            return
+
+        existing = storage.list_memories(prune=False)[:24]
+        existing_txt = "\n".join(
+            f"{i.get('id')} | {i.get('category') or '其他'} | {i['text']} | "
+            f"{'长期' if (i.get('term') or 'short') == 'long' else '短期'} | "
+            f"提到{i.get('weight') or 1}次"
+            for i in existing) or "（空，这是第一条记忆）"
+        prompt = (MEMORY_AUTO_PROMPT
+                  .replace("{existing}", existing_txt)
+                  .replace("{transcript}", transcript))
+        content, err = call_chat(
+            *self._ai(d),
+            [{"role": "user", "content": prompt}], 0.2,
+        )
+        if err:
+            self._json({"ok": False, "error": err})
+            return
+        cands = parse_json_array(content)
+        res = storage.merge_memories(cands)
+        self._json({"ok": True, "added": res["added"], "bumped": res["bumped"],
+                    "removed": res.get("removed", []), "skipped": res.get("skipped", []),
+                    "candidates": cands,
+                    "total": len(storage.list_memories(prune=False))})
+
+
+    def h_log_image(self):
+        """编辑日志时插图：dataURL → 日志/_assets/<日志id>/img_N，回一段 markdown"""
+        p = urlparse(self.path).path
+        lid = unquote(p[len("/api/logs/"):-len("/assets")]).strip("/")
+        if not lid:
+            self._json({"ok": False, "error": "缺日志 id"}, 400)
+            return
+        d = self._body()
+        url = d.get("dataUrl") or d.get("data_url") or ""
+        if not url:
+            self._json({"ok": False, "error": "没有图片数据"}, 400)
+            return
+        if len(url) > 40 * 1024 * 1024:          # 约 30MB 原图，再大先压
+            self._json({"ok": False, "error": "这张图太大了（约 30MB 以上），先压一下再传"}, 413)
+            return
+        rel, path = storage.save_log_image(lid, url)
+        if not rel:
+            self._json({"ok": False, "error": "只认 png / jpg / gif / webp / bmp 图片"}, 400)
+            return
+        self._json({"ok": True, "rel": rel, "md": f"![]({rel})",
+                    "media": "/media/" + rel, "path": path})
+
+    def h_log_save(self):
+        d = self._body()
+        res = storage.save_log(d.get("title", ""), d.get("markdown", ""), d.get("tags"),
+                               event_date=d.get("eventDate"), approx=bool(d.get("approx")))
+        self._json({"ok": True, "item": res})
+
+    def h_log_save_batch(self):
+        """一次总结拆出来的几篇：逐篇新建，或者追加到已有的那一篇"""
+        d = self._body()
+        drafts = d.get("drafts") or []
+        if not isinstance(drafts, list) or not drafts:
+            self._json({"ok": False, "error": "没有要存的日记"}, 400)
+            return
+        saved = []
+        for it in drafts[:8]:
+            if not isinstance(it, dict):
+                continue
+            title = (it.get("title") or "").strip()
+            md = (it.get("markdown") or it.get("content") or "").strip()
+            day = (it.get("eventDate") or it.get("date") or "").strip()
+            target = (it.get("targetId") or "").strip()
+            if not md and not title:
+                continue
+            if target and it.get("mode") == "append":
+                res = storage.append_log(target, md, day or None)
+                if res:
+                    saved.append({**res, "mode": "append"})
+                    continue
+            res = storage.save_log(title, md, event_date=day or None,
+                                   approx=bool(it.get("approx")))
+            saved.append({**res, "mode": "new"})
+        self._json({"ok": True, "saved": saved, "count": len(saved)})
+
+    def h_log_polish(self):
+        """AI 辅助整理：把一篇已经在库里的日志顺一遍口气，事实一律不动"""
+        d = self._body()
+        text = (d.get("text") or "").strip()
+        title = (d.get("title") or "").strip()
+        if len(text) < 10:
+            self._json({"ok": False, "error": "正文太短了，先写两句再让 AI 顺"})
+            return
+        prompt = build_polish_prompt(text[:6000], title)
+        content, err = call_chat(
+            *self._ai(d),
+            [{"role": "user", "content": prompt}],
+            float(d.get("temperature", 0.4)),
+        )
+        if err:
+            self._json({"ok": False, "error": err})
+            return
+        raw = (content or "").strip()
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw).strip()
+        m = re.search(r"\{[\s\S]*\}", raw)
+        obj = None
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+            except Exception:
+                obj = None
+        if not isinstance(obj, dict) or not (obj.get("content") or "").strip():
+            self._json({"ok": False, "error": "AI 这次没给出能用的正文，再点一次试试"})
+            return
+        self._json({"ok": True,
+                    "title": (obj.get("title") or "").strip(),
+                    "content": obj["content"].strip()})
+
+    def h_logs_import(self):
+        """导入日志：.ugnote / .md / .txt / .html / .docx，或者导出时打的 .zip
+
+        大包（绿联笔记导出来的动辄几百 MB）走「边收边写临时文件」，
+        既不把整个包读进内存，也不会在上传半截时抢先回错误把连接掐断。
+        """
+        name = unquote(self.headers.get("X-Filename") or "import.md")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0:
+            self._json({"ok": False, "error": "文件是空的"}, 400)
+            return
+
+        tmp_path = None
+        try:
+            tmp_path, got = self._recv_to_temp(n, prefix="ugimport_", factor=1.6)
+            if got == 0:
+                self._json({"ok": False, "error": "文件是空的"}, 400)
+                return
+
+            docs, err = importers.parse_path(name, tmp_path)
+            if err:
+                self._json({"ok": False, "error": err}, 400)
+                return
+
+            saved = []
+            stamp = time.strftime("%Y%m%d_%H%M%S") + "_" + str(int(time.time() * 1000) % 1000)
+            zips = {}          # 大包里几百张图，别一张重开一次容器
+            try:
+                for d in docs:
+                    md = d.get("md") or ""
+                    imgs = d.get("images") or []
+                    if imgs:
+                        sub = "_assets/import_" + stamp
+                        folder = storage.LOGS / sub
+                        folder.mkdir(parents=True, exist_ok=True)
+                        for i, im in enumerate(imgs):
+                            fn = "".join(c for c in (im.get("filename") or f"img_{i + 1}.png")
+                                         if c not in '\\/:*?"<>|').strip() or f"img_{i + 1}.png"
+                            if not os.path.splitext(fn)[1]:
+                                fn += ".png"
+                            target = folder / fn
+                            if target.exists():
+                                stem, ext = os.path.splitext(fn)
+                                fn = f"{stem}_{i + 1}{ext}"
+                                target = folder / fn
+                            try:
+                                blob = im.get("bytes")
+                                if blob is not None:
+                                    target.write_bytes(blob)
+                                elif im.get("member"):
+                                    zp = im["zip"]
+                                    z = zips.get(zp)
+                                    if z is None:
+                                        z = zipfile.ZipFile(zp)
+                                        zips[zp] = z
+                                    # 流式拷，几十 MB 的图也不整个进内存
+                                    with z.open(im["member"]) as src, open(target, "wb") as out:
+                                        shutil.copyfileobj(src, out, 262144)
+                                else:
+                                    continue
+                            except Exception:
+                                continue
+                            md = md.replace(importers.IMG_MARK % i, f"{sub}/{fn}")
+                        md = importers.IMG_RE.sub("", md)      # 没落盘的占位别留在正文里
+                    res = storage.save_log(d.get("title") or "导入的日志", md,
+                                           event_date=d.get("date") or None)
+                    saved.append({"id": res["id"], "title": res["title"],
+                                  "eventDate": res.get("eventDate")})
+            finally:
+                for z in zips.values():
+                    try:
+                        z.close()
+                    except Exception:
+                        pass
+            self._json({"ok": True, "count": len(saved), "items": saved})
+        except SpaceShort as e:
+            self._json({"ok": False, "error": e.msg()}, 507)
+            return
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+
+    def h_backup_export(self):
+        d = self._body()
+        # 界面没带就退回服务端存的那份，保证包里的 AI 配置永远是最新的
+        res = build_backup(d.get("settings") or storage.load_config())
+        self._json({"ok": True, **res})
+
+    def _recv_to_temp(self, n, prefix="ugbody_", factor=1.0):
+        """把请求体边收边写进临时文件，返回 (路径, 实收字节)。
+        大包不能先判大小再回错误，否则浏览器还在上传就把连接掐了（表现为 Failed to fetch）。
+        临时文件放在输出目录（NAS 的大盘上），别去挤系统盘的 %TEMP%。
+        factor：除了这份临时文件，后面还要落多少（导日志还要把图片解出来，按 1.6 倍留）。"""
+        d = str(OUTPUT)
+        try:
+            output_free = shutil.disk_usage(d).free
+        except Exception:
+            output_free = 0
+        if output_free and output_free < n * factor:
+            raise SpaceShort(int(n * factor), output_free)
+        fd, path = tempfile.mkstemp(prefix=prefix, suffix=".part", dir=d)
+        os.close(fd)
+        got = 0
+        with open(path, "wb") as out:
+            while got < n:
+                chunk = self.rfile.read(min(262144, n - got))
+                if not chunk:
+                    break
+                out.write(chunk)
+                got += len(chunk)
+        return path, got
+
+    def h_backup_import(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0:
+            self._json({"ok": False, "error": "文件是空的"}, 400)
+            return
+        tmp_path = None
+        try:
+            tmp_path, got = self._recv_to_temp(n, prefix="ugbackup_")
+            if got == 0:
+                self._json({"ok": False, "error": "文件是空的"}, 400)
+                return
+            # 直接把临时文件交给 zipfile：1GB 的备份包也不用整包读进内存
+            res, err = restore_backup(tmp_path)
+            if err:
+                self._json({"ok": False, "error": err}, 400)
+                return
+            self._json({"ok": True, **res})
+        except SpaceShort as e:
+            self._json({"ok": False, "error": e.msg()}, 507)
+            return
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+
+    def h_export(self):
+        d = self._body()
+        fmt = d.get("format") or "ugnote"
+        ids = d.get("ids") or []
+        notebook = d.get("notebook") or "AI日志"
+        section = d.get("section") or "日志"
+
+        docs = storage.logs_markdown(ids)
+        if not docs and d.get("markdown"):
+            docs = [(d.get("title") or "日志", d.get("markdown"))]
+        if not docs:
+            self._json({"ok": False, "error": "没有可导出的日志"}, 400)
+            return
+
+        try:
+            filename, size = exporters.export_file(
+                fmt, docs, OUTPUT, notebook, section, base_dir=str(storage.LOGS))
+        except Exception as e:
+            self._json({"ok": False, "error": f"导出失败：{type(e).__name__} {e}"}, 500)
+            return
+
+        dest = OUTPUT / filename
+        # 包已经落在输出目录，这里只回一个名字：前端拿 /download/ 让浏览器自己流式下载，
+        # 几百 MB 的包就不会先塞进浏览器内存（以前 fetch+blob 在 1GB 上会明显吃内存）
+        self._json({"ok": True, "file": filename, "size": size, "count": len(docs),
+                    "format": fmt, "path": str(dest)})
+
+
+def main():
+    url = f"http://{HOST}:{PORT}"
+    print("=" * 58)
+    print("  AI 日志工坊  ·  本地服务已启动")
+    print(f"  地址：{url}")
+    print(f"  输出：{OUTPUT}")
+    print("  关闭本窗口即停止服务")
+    print("=" * 58)
+    try:
+        if not os.environ.get("UGNOTE_NO_BROWSER"):
+            webbrowser.open(url)
+    except Exception:
+        pass
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    try:
+        WX.start()          # 之前绑定过微信就自动恢复长轮询
+        cfg = storage.load_config()      # 主动消息按上次保存的设置继续跑
+        WX.configure({"enabled": _truthy(cfg.get("wx_proactive")),
+                      "min": cfg.get("wx_gap_min") or 2,
+                      "max": cfg.get("wx_gap_max") or 6})
+        threading.Thread(target=_digest_clock, daemon=True).start()  # 每天定时提炼
+    except Exception as e:
+        print("微信通道启动失败：", e)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止")
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,19 @@
+{
+  "id": "/h5.html",
+  "name": "树洞日志 · UGNOTE Studio",
+  "short_name": "树洞日志",
+  "description": "把每天说出口的，攒成一本能翻的书",
+  "lang": "zh-CN",
+  "start_url": "/h5.html",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "background_color": "#F5EFE4",
+  "theme_color": "#F5EFE4",
+  "icons": [
+    { "src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/static/apple-touch-icon.png", "sizes": "180x180", "type": "image/png", "purpose": "any" }
+  ]
+}

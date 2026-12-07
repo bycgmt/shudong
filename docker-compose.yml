@@ -1,0 +1,26 @@
+# AI 日志工坊 · NAS 单套实例
+# 用法：docker load -i ugnote-studio-1.2.tar && docker compose up -d
+# 端口/密码都在同目录的 .env 里改（不写 .env 就是 8899 + 123456）
+
+services:
+  ugnote:
+    image: ugnote-studio:1.2
+    container_name: ugnote-studio
+    restart: unless-stopped
+    ports:
+      # 左边是你在浏览器里访问的端口，右边是容器内部端口（固定 8899，别改）
+      - "${UGNOTE_HTTP_PORT:-8899}:8899"
+    environment:
+      TZ: Asia/Shanghai
+      UGNOTE_HOST: 0.0.0.0
+      UGNOTE_PORT: "8899"
+      # 注意这里用的是 ${VAR-default}（没有冒号）：.env 里写 UGNOTE_PASSWORD= 空值就等于关掉口令
+      UGNOTE_PASSWORD: "${UGNOTE_PASSWORD-123456}"
+      # 访谈原文（对话记录）单独落一处，整站备份会把它一起打包
+      UGNOTE_CONV_DIR: /conv
+    volumes:
+      # 左边换成你 NAS 上的真实目录，右边不要改
+      - ./data:/data
+      - ./logs:/logs
+      - ./out:/out
+      - ./conv:/conv

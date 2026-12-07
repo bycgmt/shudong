@@ -1,0 +1,724 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>树洞日志 · UGNOTE Studio</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/static/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<meta name="theme-color" content="#F5EFE4">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="stylesheet" href="/static/style.css?v=68">
+</head>
+<body>
+<div class="auth-mask" id="authMask" hidden>
+  <div class="auth-box">
+    <h2>树洞日志</h2>
+    <div class="hint">输入访问密码</div>
+    <input id="authPwd" type="password" placeholder="密码" autocomplete="current-password">
+    <button class="wide big" id="authBtn">进入</button>
+    <div class="msgbar" id="authBar"></div>
+  </div>
+</div>
+
+<div class="shell">
+
+  <!-- ===== 侧边栏 ===== -->
+  <aside class="side">
+    <div class="side-brand">
+      <svg viewBox="0 0 48 48" aria-hidden="true">
+        <circle cx="24" cy="24" r="21" fill="#8A5A3B"/>
+        <circle cx="24" cy="24" r="15" fill="#FFF3E2"/>
+        <circle cx="24" cy="24" r="9" fill="#F1E2C8"/>
+        <path d="M18 26.5c0-2.5 2.7-4.5 6-4.5s6 2 6 4.5V30h-12z" fill="#8A5A3B"/>
+        <circle cx="24" cy="20" r="2.4" fill="#E8A94E"/>
+      </svg>
+      <div>
+        <div class="bn">树洞日志</div>
+        <div class="bs">UGNOTE STUDIO</div>
+      </div>
+    </div>
+
+    <nav class="nav" id="tabs">
+      <button class="tab active" data-tab="chat">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></svg>
+        访谈
+      </button>
+      <button class="tab" data-tab="plan">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.8 4.6L18 9.5l-4.2 1.9L12 16l-1.8-4.6L6 9.5l4.2-1.9z"/><path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg>
+        建议 · 待办
+      </button>
+      <button class="tab" data-tab="memory">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="2.2"/><circle cx="5" cy="7" r="1.6"/><circle cx="19" cy="7" r="1.6"/><circle cx="5" cy="17" r="1.6"/><circle cx="19" cy="17" r="1.6"/><path d="M12 12L5 7M12 12l7-5M12 12l-7 5M12 12l7 5"/></svg>
+        记忆落叶
+      </button>
+      <button class="tab" data-tab="logs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 4h11l3 3v13H5z"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+        日志库
+      </button>
+      <button class="tab" data-tab="export">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"/></svg>
+        设置
+      </button>
+    </nav>
+
+    <div class="side-foot">
+      <div class="side-stat"><span class="dot" id="dot"></span><span id="statusText">本地服务</span></div>
+      <div class="side-ver">版本 v1.3 · 单人本地版</div>
+    </div>
+  </aside>
+
+  <!-- ===== 主区 ===== -->
+  <div class="main">
+    <div class="topbar">
+      <h1>树洞日志</h1>
+      <div class="t-right">
+        <span class="t-sub">把每天说出口的，攒成一本能翻的书</span>
+        <span class="hint" style="margin:0">本地存储 · 数据不出门</span>
+      </div>
+    </div>
+
+    <div class="content">
+
+      <!-- ==================== 1 访谈 ==================== -->
+      <section class="pane active" id="tab-chat">
+        <div class="card chat-card">
+          <div class="chat-head">
+            <div>
+              <h2>对话访谈</h2>
+              <span class="hint">它主要是听，偶尔搭一句</span>
+            </div>
+            <div class="row" style="gap:8px;flex:0 0 auto">
+              <button class="ghost tiny" id="btnCfgJump">⚙ 接口设置</button>
+            </div>
+          </div>
+
+          <div class="chat-flow">
+            <div class="msgs" id="msgs">
+              <div class="msg">
+                <div class="av">AI</div>
+                <div class="bubble">最近这阵子，有什么想记下来的事吗？不急，慢慢说。</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer" id="composer">
+            <div class="cmp-bar">
+              <button class="cmp-ic" id="btnImg" title="添加图片" aria-label="添加图片">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.2" y="4.2" width="17.6" height="15.6" rx="3.2"/><circle cx="8.6" cy="9.6" r="1.7"/><path d="M3.6 17.2l4.9-4.9 3.9 3.9 2.9-2.1 4.8 4.6"/></svg>
+              </button>
+              <button class="cmp-plus" id="btnPlus" title="更多" aria-label="更多">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.6"/><path d="M12 8.2v7.6M8.2 12h7.6"/></svg>
+              </button>
+              <textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+              <button class="cmp-send" id="btnSend" disabled>发送</button>
+            </div>
+            <input type="file" id="fileImg" accept="image/*" multiple hidden>
+            <div class="attach" id="attachPreview"></div>
+            <div class="msgbar" id="bar2"></div>
+            <div class="tool-line">
+              <button class="big" data-open="modalDraft">✎ AI 总结成日记</button>
+              <button class="ghost" id="btnMemNow" disabled>整理记忆</button>
+              <button class="ghost" id="btnClear">清空</button>
+              <span class="hint" style="margin:0">聊够了就总结，草稿能逐篇改 · <span id="sumMeta">还没有总结</span></span>
+              <span class="hint" id="turnInfo" style="margin:0"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 2 建议 · 待办 ==================== -->
+      <section class="pane" id="tab-plan">
+        <div class="card">
+          <div class="sumhead">
+            <h2><span class="step">✦</span>AI 灵感建议</h2>
+            <span class="hint" style="margin:0">辅助点缀 · 想做就收进待办</span>
+            <div class="row" style="gap:6px;flex:0">
+              <span class="meta" id="sugMeta"></span>
+              <button class="ghost tiny" id="btnSug">换一批</button>
+            </div>
+          </div>
+          <div class="sug-grid" id="sugList">
+            <div class="mem-empty">还没生成。点右上「换一批」，AI 会照着你最近的日志想几件具体的事。</div>
+          </div>
+          <div class="hint">勾一条 = 我决定要做了，它会变成下面待办的一条；不想做就点 ×。</div>
+          <div class="msgbar" id="bar6"></div>
+        </div>
+
+        <div class="card">
+          <div class="sumhead">
+            <h2><span class="step">✓</span>待办清单</h2>
+            <span class="meta" id="todoMeta"></span>
+          </div>
+          <div class="mem-bar">
+            <input id="todoText" placeholder="自己加一条，比如「约邓邓去看电影」" autocomplete="off">
+            <button id="btnTodoAdd">添加</button>
+          </div>
+          <div class="mem-bar">
+            <select id="todoState" style="flex:0 0 auto">
+              <option value="open">未完成</option>
+              <option value="all">全部</option>
+              <option value="done">已完成</option>
+            </select>
+            <input id="todoQ" placeholder="搜待办内容（关键词）" autocomplete="off">
+          </div>
+          <div class="todo-list" id="todoList">
+            <div class="mem-empty-row">还没有待办。上面勾一条建议，或者自己加。</div>
+          </div>
+          <div class="log-page" id="todoPager" hidden>
+            <button class="ghost tiny" id="todoPrev">上一页</button>
+            <span class="meta" id="todoPageInfo"></span>
+            <button class="ghost tiny" id="todoNext">下一页</button>
+          </div>
+          <div class="hint">点一行文字就能就地改；改完回车保存、Esc 取消。</div>
+        </div>
+      </section>
+
+      <!-- ==================== 3 记忆落叶 ==================== -->
+      <section class="pane" id="tab-memory">
+        <div class="card mem-card">
+          <div class="sumhead">
+            <h2><span class="step">★</span>记忆落叶</h2>
+            <span class="meta">自动记忆已开启 · 久远会自然变暗归档 · 点叶子或点行看详情</span>
+          </div>
+          <div class="starfield" id="starfield">
+            <div class="mem-empty" id="memEmpty">还没有落叶。聊几轮，AI 会自动把关于你的事记在这里。</div>
+          </div>
+          <div class="hint" id="memCount"></div>
+
+          <div class="mem-list-head">
+            <h2>记忆清单</h2>
+            <div class="mem-tools">
+              <input id="memSearch" placeholder="搜记忆…" autocomplete="off">
+              <select id="memSort">
+                <option value="score">按亮度（鲜活度）</option>
+                <option value="new">按最新</option>
+                <option value="cat">按分类</option>
+              </select>
+            </div>
+          </div>
+          <div class="mem-bar">
+            <input id="memText" placeholder="记一条，比如「重度脂肪肝，正在减脂」" autocomplete="off">
+            <select id="memCat">
+              <option>身份</option><option>工作</option><option>健康</option>
+              <option>习惯</option><option>偏好</option><option>关系</option>
+              <option>目标</option><option>资产</option><option>其他</option>
+            </select>
+            <button id="btnMemAdd">添加</button>
+          </div>
+          <div class="mem-chips" id="memChips"></div>
+          <div class="mem-list" id="memList">
+            <div class="mem-empty-row">聊几轮之后，这里会按分类列出关于你的记忆叶子。</div>
+          </div>
+          <div class="mem-mini">
+            <button class="linkbtn" id="btnMemExtract">立刻整理一遍</button>
+            <button class="linkbtn" id="btnMemUnlock">全部解锁长期</button>
+          </div>
+        </div>
+
+        <div class="mem-panel" id="memPanel" hidden>
+          <div class="card">
+            <div class="mem-panel-head">
+              <h2>记忆详情</h2>
+              <button class="ghost tiny" id="memClose">关闭</button>
+            </div>
+            <div class="mem-panel-body">
+              <label>内容</label>
+              <textarea id="memEdit" rows="4"></textarea>
+              <label>分类</label>
+              <select id="memEditCat">
+                <option>身份</option><option>工作</option><option>健康</option>
+                <option>习惯</option><option>偏好</option><option>关系</option>
+                <option>目标</option><option>资产</option><option>其他</option>
+              </select>
+              <label>保质期</label>
+              <select id="memEditTerm">
+                <option value="short">短期（会衰减，久了自动归档）</option>
+                <option value="long">长期（永不衰减，永远带着）</option>
+              </select>
+              <div class="mem-view-meta" id="memMeta"></div>
+            </div>
+            <div class="mem-panel-foot">
+              <div class="row">
+                <button id="memSave">保存</button>
+                <button class="ghost" id="memDel">删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 4 日志库 ==================== -->
+      <section class="pane" id="tab-logs">
+        <div class="log-grid">
+          <div class="card log-list-card">
+            <div class="sumhead">
+              <h2>日志目录</h2>
+              <div class="row" style="flex:0 0 auto;gap:10px;align-items:center">
+                <span class="meta" id="logCount">0 篇</span>
+                <button class="log-manage-btn" id="btnLogManage">管理</button>
+              </div>
+            </div>
+            <div class="log-find">
+              <input id="logSearch" placeholder="搜标题和正文，回车或点搜…" autocomplete="off">
+              <button class="ghost tiny" id="btnLogSearch">搜</button>
+              <button class="ghost tiny" id="btnLogClear" title="清空搜索条件">清空</button>
+            </div>
+            <div class="log-find">
+              <input id="logFrom" type="date" title="起始日期">
+              <span class="dash">～</span>
+              <input id="logTo" type="date" title="结束日期">
+            </div>
+            <div class="log-quick" id="logQuick">
+              <span class="qchip" data-days="7">7 天</span>
+              <span class="qchip" data-days="30">30 天</span>
+              <span class="qchip" data-days="90">90 天</span>
+              <span class="qchip" data-month="1">本月</span>
+              <span class="qchip" data-year="1">今年</span>
+            </div>
+            <div id="logList" class="log-list"></div>
+            <div class="log-page" id="logPager" hidden>
+              <button class="ghost tiny" id="logPrev">上一页</button>
+              <span class="meta" id="logPageInfo"></span>
+              <button class="ghost tiny" id="logNext">下一页</button>
+            </div>
+            <div class="log-manage-bar" id="logManageBar" hidden>
+              <span class="meta" id="logSelCount">没选</span>
+              <div class="row" style="flex:0 0 auto;gap:8px">
+                <button class="ghost tiny" id="btnLogAiBatch">AI 整理</button>
+                <button class="ghost tiny log-del-btn" id="btnLogDelBatch">删除</button>
+                <button class="ghost tiny" id="btnLogManageDone">完成</button>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="sumhead">
+              <h2 id="logTitle">选择一篇日志</h2>
+              <div class="row" style="gap:6px;flex:0">
+                <button class="ghost tiny" id="logEdit">编辑</button>
+                <button class="ghost tiny" id="logDel">删除</button>
+              </div>
+            </div>
+            <div class="log-toc" id="logToc"></div>
+            <div class="log-body" id="logBody"></div>
+            <div class="log-edit" id="logEditBox" hidden>
+              <div class="log-edit-top">
+                <input id="logEditDate" type="date" title="这件事发生在哪天">
+                <input id="logEditTitle" placeholder="标题（文件名同步）" autocomplete="off">
+              </div>
+              <textarea id="logEditText" rows="18" hidden aria-hidden="true"></textarea>
+              <div class="log-edit-rich" id="logEditRich" contenteditable="true" spellcheck="false"
+                   role="textbox" aria-multiline="true" data-ph="在这里写…"></div>
+              <div class="log-edit-tools">
+                <button class="ghost tiny" id="logImgPick">插入图片</button>
+                <input type="file" id="logImgFile" accept="image/*" multiple hidden>
+                <button class="ghost tiny" id="logAi">AI 顺一遍</button>
+                <button class="ghost tiny" id="logAiUndo" hidden>还原</button>
+                <span class="hint log-edit-hint">也可以 Ctrl+V 粘贴截图，或把图片拖到框里</span>
+                <button class="tiny-save" id="logEditSave">保存修改</button>
+              </div>
+            </div>
+            <div class="msgbar" id="bar5"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 5 设置 ==================== -->
+      <section class="pane" id="tab-export">
+        <div class="set-stack">
+          <div class="set-tabs">
+            <button class="set-tab on" data-pane="pane-data">数据与备份</button>
+            <button class="set-tab" data-pane="pane-ai">AI 与微信接入</button>
+            <button class="set-tab" data-pane="pane-support">支持与服务</button>
+          </div>
+
+          <!-- --- 数据与备份 --- -->
+          <div class="set-pane active" id="pane-data">
+            <div class="set-cards">
+              <div class="card setting-block">
+                <h3>导出日志</h3>
+                <span class="hint">选要带走的日志，挑好格式（ugnote / Markdown / Word / HTML / 纯文本），命名笔记本和分区，导出成文件给笔记软件用。</span>
+                <div class="tool-row">
+                  <button class="primary" data-open="modalExport">选择要导出的日志…</button>
+                </div>
+              </div>
+
+              <div class="card setting-block">
+                <h3>导入日志</h3>
+                <span class="hint">把 .ugnote / .md / .txt / .html / .docx，或者多篇打的 .zip 导进来收进日志库，带图片的会一起还原到正文对应位置。</span>
+                <div class="tool-row">
+                  <button class="primary" id="btnLogImport">选择文件导入…</button>
+                  <input id="logImportFile" type="file" multiple hidden
+                         accept=".ugnote,.md,.markdown,.txt,.html,.htm,.docx,.zip">
+                </div>
+                <div class="msgbar" id="barImport"></div>
+              </div>
+            </div>
+
+            <div class="card setting-block" id="cardBackup">
+              <h3>整站备份 · 换机器用</h3>
+              <span class="hint">把这个系统的私有数据整包带走：记忆（含已归档的）、全部日志和照片、待办、建议、对话记录，还有你填过的 AI 地址 / 密钥 / 模型。换电脑或 NAS 上再开一套，导入就能接着用。</span>
+              <div class="tool-row">
+                <button class="primary" data-open="modalBackup">打开备份与恢复…</button>
+              </div>
+            </div>
+
+            <div class="card setting-block">
+              <h3>新手引导</h3>
+              <span class="hint">忘了哪颗按钮是干什么的，可以再走一遍，一步一步点下去就行。</span>
+              <div class="tool-row">
+                <button class="ghost" id="btnTour">走一遍新手引导</button>
+              </div>
+            </div>
+            <div class="card setting-block">
+              <h3>登录有效期</h3>
+              <span class="hint">输一次密码能管多久。新设备、新浏览器第一次进来还是要输；这里说的是之后多久不用管它。用着就一直续，超过这个时间没动过才重新要密码。</span>
+              <label>记住这台设备</label>
+              <select id="auth_age">
+                <option value="0">只这一次（关掉浏览器就要重输）</option>
+                <option value="1">1 天</option>
+                <option value="7">7 天</option>
+                <option value="30">30 天（默认，家里自用最省事）</option>
+                <option value="90">90 天</option>
+                <option value="-1">一直记住（直到清浏览器数据）</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- --- AI 与微信接入 --- -->
+          <div class="set-pane" id="pane-ai">
+            <div class="set-cards">
+              <div class="card setting-block" id="aiCfgBlock">
+                <h3>AI 接口</h3>
+                <span class="hint">访谈、AI 顺一遍、AI 整理都走这儿的接口。改完即时生效，不用再点保存。</span>
+<div class="cfg-card" id="cfgCard">
+        <div class="cfg-head" id="cfgHead" style="display:none">
+          <span class="cfg-brief" id="cfgBrief"></span>
+        </div>
+        <div class="cfg-body">
+          <label>API 地址</label>
+          <input id="base" placeholder="https://api.deepseek.com/v1" autocomplete="off">
+          <div class="presets" id="presets">
+            <span class="chip" data-base="https://api.deepseek.com/v1" data-model="deepseek-flash">DeepSeek</span>
+            <span class="chip" data-base="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</span>
+            <span class="chip" data-base="https://ark.cn-beijing.volces.com/api/v3" data-model="">火山方舟</span>
+            <span class="chip" data-base="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-plus">通义</span>
+            <span class="chip" data-base="https://api.moonshot.cn/v1" data-model="moonshot-v1-8k">Kimi</span>
+            <span class="chip" data-base="https://api.siliconflow.cn/v1" data-model="Qwen/Qwen2.5-7B-Instruct">硅基</span>
+            <span class="chip" data-base="http://localhost:11434/v1" data-model="qwen2.5:7b">Ollama</span>
+          </div>
+          <label>API 密钥</label>
+          <input id="key" type="password" placeholder="sk-..." autocomplete="off">
+          <div class="set-cols">
+            <div>
+              <label>模型名</label>
+              <input id="model" placeholder="deepseek-flash" autocomplete="off">
+            </div>
+            <div>
+              <label>访谈范围</label>
+              <select id="mode">
+                <option value="今天">今天</option>
+                <option value="最近一周">最近一周</option>
+                <option value="自由对话">自由对话</option>
+              </select>
+            </div>
+          </div>
+          <label>提问密度</label>
+          <select id="density">
+            <option value="standard">标准（全程问 4-6 次，其余都是陪聊）</option>
+            <option value="quick">少问（全程最多问 2-3 次）</option>
+            <option value="deep">多问（8 次左右，会追问一点细节）</option>
+          </select>
+          <label class="minicheck" style="margin:10px 0 0"
+                 title="访谈时把日志库的目录和可能相关的旧日记一起发给 AI，它就不会重复问你写过的内容">
+            <input type="checkbox" id="useLogs" checked> 访谈时参考我写过的日志
+          </label>
+          <label class="minicheck" id="autoSumRow" style="margin:10px 0 0"
+                 title="聊满 6 句、或者离开页面一会儿回来，自动整理成草稿并存进日志库，不再问你">
+            <input type="checkbox" id="autoSum"> 自动整理：不用问，直接存进日志库
+          </label>
+          <div class="hint">填 deepseek-flash 才能看图；deepseek-chat 只认文字。</div>
+          <div class="msgbar" id="bar1"></div>
+        </div>
+      </div>
+                <div class="row" style="margin-top:12px">
+                  <button class="ghost tiny" id="btnTest">测试连接</button>
+                </div>
+              </div>
+
+              <div class="card setting-block">
+                <h3>微信助手</h3>
+                <span class="hint">绑定之后，你在微信里那个「ClawBot」会话给它发消息，它就用同一套 AI 回你，日志库也照样翻得到。走腾讯官方 iLink 通道，不用公网 IP、域名、备案。</span>
+
+                <div id="wxUnbound">
+                  <div class="tool-row">
+                    <div class="qr-box" id="wxQrBox">
+                      <span class="qr-ph">绑定二维码<small>点右边生成</small></span>
+                      <img id="wxQrImg" alt="微信绑定二维码" hidden>
+                    </div>
+                    <div class="col-btns" style="flex:1;min-width:150px">
+                      <button class="primary" id="btnWxQr">生成绑定二维码</button>
+                      <span class="hint" id="wxQrHint" style="margin:0">生成后，用手机微信扫这张码，点「确认绑定」。</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="wxBound" style="display:none">
+                  <div class="kv">
+                    <span>机器人</span><b id="wxBotId"></b>
+                    <span>绑定于</span><b id="wxBoundAt"></b>
+                  </div>
+                  <div class="tool-row" style="margin-top:10px">
+                    <button class="primary" id="btnWxProbe">发一条测试消息</button>
+                    <button class="ghost" id="btnWxAvatar">把头像发到微信</button>
+                    <button class="ghost" id="btnWxUnbind">解绑</button>
+                  </div>
+                  <div class="hint" style="margin-top:8px">消息要发到微信里的「ClawBot」会话，普通好友聊天框它收不到。你每发一条，它 24 小时内最多回 10 条，你再说一句额度就重置。</div>
+                </div>
+
+                <div class="sepline"></div>
+                <div class="tool-row">
+                  <span class="hint" style="margin:0">发了没收到？翻运行日志看看到底发没发出去、网关回了什么。</span>
+                </div>
+                <div class="tool-row">
+                  <button class="ghost tiny" id="btnWxLog">看运行日志</button>
+                  <button class="ghost tiny" id="btnWxLogClear">清空显示</button>
+                </div>
+                <pre class="wxlog" id="wxLog" hidden></pre>
+                <div class="msgbar" id="bar8"></div>
+              </div>
+
+              <div class="card setting-block">
+                <h3>AI 人格 · 主动消息</h3>
+                <div>
+                  <label>微信里的人格设定（留空就用默认腔调）</label>
+                  <textarea id="wx_persona" rows="4" placeholder="例：你叫小金，说话温吞，口头禅是「嗯…」，嘴上别扭但会记得我提过的事。别用感叹号堆着热情。"></textarea>
+                  <div class="hint">这段只改它说话的味道和称呼，不改「短、口语、别堆格式」这些规则。</div>
+                </div>
+
+                <div class="sepline"></div>
+                <label class="switch-row">
+                  <div>
+                    <div class="sr-t">隔一段时间主动找我聊一句</div>
+                    <div class="sr-d">到点在 8:00–23:00 随机挑个时刻，发一句挂在最近日志或记着的事上的话</div>
+                  </div>
+                  <span class="sw"><input type="checkbox" id="wx_proactive"><i></i></span>
+                </label>
+
+                <div class="set-cols">
+                  <div>
+                    <label>最短间隔（小时）</label>
+                    <input id="wx_gap_min" type="number" min="1" max="168" step="1" value="2">
+                  </div>
+                  <div>
+                    <label>最长间隔（小时）</label>
+                    <input id="wx_gap_max" type="number" min="1" max="168" step="1" value="6">
+                  </div>
+                </div>
+                <div class="hint">配额有限，别设太密。</div>
+
+                <div class="sepline"></div>
+                <div class="set-cols">
+                  <div>
+                    <label>每天几点把微信记录提炼成日记</label>
+                    <input id="wx_digest_hour" type="number" min="0" max="23" step="1" value="22">
+                  </div>
+                  <div class="col-end">
+                    <button class="wide" id="btnWxDigest">立即提炼一次</button>
+                  </div>
+                </div>
+                <div class="hint">一天只写一篇：这天提炼过就跳过，不会重复生成；当天聊不满 3 句就先攒着。主动消息触发时也会顺手提炼。</div>
+                <div class="msgbar" id="bar9"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- --- 支持与服务 --- -->
+          <div class="set-pane" id="pane-support">
+            <div class="support-grid">
+              <div class="card setting-block donate">
+                <h3 style="align-self:flex-start">支持一下</h3>
+                <div class="hint" style="line-height:1.9">如果这本日记陪到了你，可以在爱发电请我喝杯咖啡：<br>
+                  <a href="https://afdian.com/a/bycgmt" target="_blank" rel="noopener" style="color:#8C5A2E;font-weight:700;text-decoration:underline">afdian.com/a/bycgmt</a></div>
+              </div>
+
+              <div class="card setting-block letter-card">
+              <h3>开发者有话说</h3>
+              <div class="lwrap">
+                <div class="svc-list">
+                  <div class="svc-item">
+                    <div class="svc-ico">📮</div>
+                    <div class="svc-info">
+                      <div class="svc-name">开发者的来信</div>
+                      <div class="svc-desc">一本不催你写日记的本子，怎么就做出来了。</div>
+                    </div>
+                    <button class="ghost tiny" data-letter="l1">拆开读</button>
+                  </div>
+                </div>
+                <div class="hint" style="line-height:1.7">不卖东西，也不推销自己。就是想跟你把话说清楚。</div>
+              </div>
+              </div>
+            </div>
+
+            <div class="card setting-block">
+              <h3>最近生成的文件</h3>
+              <div id="outputFiles"></div>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>
+
+<!-- ========== 弹窗：总结成日记 ========== -->
+<div class="overlay" id="modalDraft">
+  <div class="modal wide">
+    <div class="modal-head">
+      <h3>总结成日记</h3>
+      <button class="modal-close" data-close="modalDraft">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="drafts" id="drafts"></div>
+      <div class="hint" id="draftEmpty">点下面的「让 AI 总结」：它按事情拆成一篇或几篇，每篇带自己的日期。跨了几天的事各归各的天，模糊的时间会标上「约」。</div>
+      <div class="msgbar" id="bar3"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost" id="btnRe">重新总结</button>
+      <span class="grow"></span>
+      <button class="ghost" data-close="modalDraft">关掉</button>
+      <button class="primary" id="btnSum">让 AI 总结</button>
+      <button class="primary" id="btnSaveLog" data-close="modalDraft">全部存进日志库</button>
+    </div>
+  </div>
+</div>
+
+<!-- ========== 弹窗：导出日志 ========== -->
+<div class="overlay" id="modalExport">
+  <div class="modal wide">
+    <div class="modal-head">
+      <h3>导出日志</h3>
+      <button class="modal-close" data-close="modalExport">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="set-cols">
+        <div>
+          <label>导出格式</label>
+          <select id="fmt">
+            <option value="ugnote">ugnote（绿联笔记专用，可导入）</option>
+            <option value="md">Markdown .md（Obsidian / Logseq / Typora）</option>
+            <option value="docx">Word .docx（Notion / 印象笔记 / OneNote）</option>
+            <option value="html">HTML（印象笔记 / 浏览器直接看）</option>
+            <option value="txt">纯文本 .txt（几乎万能）</option>
+          </select>
+        </div>
+        <div>
+          <label>笔记本名称</label>
+          <input id="notebook" value="AI日志">
+          <label>分区名称</label>
+          <input id="section" value="日志">
+        </div>
+      </div>
+      <div class="tool-row">
+        <input id="expSearch" class="grow" placeholder="关键词（标题和正文），回车筛选…" autocomplete="off">
+        <button class="ghost tiny" id="btnExpSearch">筛选</button>
+        <button class="ghost tiny" id="btnExpClear" title="清空筛选条件">清空</button>
+      </div>
+      <div class="tool-row">
+        <input id="expFrom" type="date" title="起始日期" style="flex:1">
+        <span class="hint" style="margin:0">～</span>
+        <input id="expTo" type="date" title="结束日期" style="flex:1">
+      </div>
+      <div class="log-quick" id="expQuick">
+        <span class="qchip" data-days="7">7 天</span>
+        <span class="qchip" data-days="30">30 天</span>
+        <span class="qchip" data-days="90">90 天</span>
+        <span class="qchip" data-days="365">近一年</span>
+        <span class="qchip" data-month="1">本月</span>
+        <span class="qchip" data-year="1">今年</span>
+      </div>
+      <div class="tool-row">
+        <span class="hint" style="margin:0" id="expHint"></span>
+        <span class="grow"></span>
+        <button class="ghost tiny" id="expAll">全选</button>
+        <button class="ghost tiny" id="expNone">全不选</button>
+      </div>
+      <div id="exportList" class="exp-list">
+        <div class="mem-empty">日志库里还没有内容。</div>
+      </div>
+      <div class="hint" id="fmtHint">ugnote 只能用绿联笔记导入；其他格式给别的笔记软件用。</div>
+      <div class="kv" id="exportInfo" style="display:none">
+        <span>已存到</span><b id="savedPath"></b>
+        <span>篇数</span><b id="exportCount"></b>
+      </div>
+      <div class="msgbar" id="bar4"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost" data-close="modalExport">取消</button>
+      <span class="grow"></span>
+      <button class="primary" id="btnExport">导出选中日志</button>
+    </div>
+  </div>
+</div>
+
+<!-- ========== 弹窗：整站备份 ========== -->
+<div class="overlay" id="modalBackup">
+  <div class="modal">
+    <div class="modal-head">
+      <h3>整站备份 · 换机器用</h3>
+      <button class="modal-close" data-close="modalBackup">×</button>
+    </div>
+    <div class="modal-body">
+      <span class="hint" style="margin:0">把这个系统的私有数据整包带走，换电脑或 NAS 上再开一套，导入就能接着用。备份包里包含：</span>
+      <div class="exp-list">
+        <label class="exp-row"><span class="e-title">记忆（含已归档的）</span></label>
+        <label class="exp-row"><span class="e-title">全部日志和照片</span></label>
+        <label class="exp-row"><span class="e-title">待办、建议、对话记录</span></label>
+        <label class="exp-row"><span class="e-title">填过的 AI 地址 / 密钥 / 模型</span></label>
+      </div>
+      <div class="kv" id="backupInfo" style="display:none">
+        <span>文件</span><b id="backupName"></b>
+        <span>大小</span><b id="backupSize"></b>
+      </div>
+      <div class="msgbar" id="bar7"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="ghost" id="btnRestorePick">从备份包恢复…</button>
+      <input type="file" id="fileBackup" accept=".zip" hidden>
+      <span class="grow"></span>
+      <button class="primary" id="btnBackup">导出备份包（.zip）</button>
+    </div>
+  </div>
+</div>
+
+<div class="img-view" id="logImgView" hidden>
+  <img alt="看原图">
+</div>
+
+<!-- ========== 弹窗：开发者来信 ========== -->
+<div class="overlay" id="modalLetter">
+  <div class="letter">
+    <div class="letter-flap"></div>
+    <button class="letter-stamp" type="button" data-close="modalLetter" title="把信收起来" aria-label="把信收起来">✉</button>
+    <div class="letter-scroll">
+      <div class="letter-to" id="letterTo">致：懒得写日记的你</div>
+      <h3 class="letter-title" id="letterTitle">开发者的来信</h3>
+      <div class="letter-body" id="letterBody"></div>
+      <div class="letter-sign">—— 写这个本子的人<br><small>UGNOTE STUDIO</small></div>
+      <button class="letter-close" data-close="modalLetter">把信收起来</button>
+    </div>
+  </div>
+</div>
+<script src="/static/core.js?v=18"></script>
+<script src="/static/chat.js"></script>
+<script src="/static/memory.js?v=9"></script>
+<script src="/static/logs.js?v=19"></script>
+<script src="/static/suggest.js"></script>
+<script src="/static/export.js?v=19"></script>
+<script src="/static/wx.js"></script>
+<script src="/static/tour.js?v=18"></script>
+</body>
+</html>

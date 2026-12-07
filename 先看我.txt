@@ -1,0 +1,56 @@
+AI 日志工坊 · NAS 版（Docker）
+====================================
+
+这个目录是给 NAS 用的。电脑上用的版本在隔壁「电脑版-双击启动」目录，两边不要混。
+
+■ 你要传到 NAS 的东西
+  ugnote-studio-1.2.tar            镜像本体，约 51MB（python:3.12-alpine，无 pip 依赖）
+  docker-compose.yml               单套启动配置
+  docker-compose.多套实例.yml      （可选）一台 NAS 上跑多套
+  .env.example                     （可选）复制成 .env 改端口和密码
+  Docker部署.md                    详细的部署说明
+
+■ 绿联 NAS 上（有 SSH 时最省事）
+  1) 传到 /volume1/docker/ugnote-studio/
+  2) cd /volume1/docker/ugnote-studio
+  3) docker load -i ugnote-studio-1.2.tar
+     看到 Loaded image: ugnote-studio:1.2 就是成功
+  4) （可选）cp .env.example .env，然后改里面的端口/密码
+  5) docker compose up -d
+  6) 浏览器打开 http://NAS的IP:8899
+     第一次会让你输访问密码，默认 123456（改过 .env 就是 .env 里那个）
+
+  没有 SSH：绿联 Docker 应用 → 镜像 → 导入，选这个 tar；
+  再照 Docker部署.md 第四节的端口/环境变量/目录映射建容器。
+
+■ 多套实例（每人一套，数据互不串）
+  docker compose -f docker-compose.多套实例.yml up -d
+  第一套 8899/123456，第二套 8898/654321，各自独立的 data/logs/out/conv。
+  要加第三套：复制一段 service，改容器名、宿主端口、UGNOTE_PASSWORD、卷目录。
+  容器内的 UGNOTE_PORT 一律保持 8899，靠外面的端口区分。
+
+■ 端口和密码
+  两种改法，都不用改代码：
+    a) 建 .env：UGNOTE_HTTP_PORT=18899 / UGNOTE_PASSWORD=你的密码
+    b) 直接在 docker-compose.yml 里写死
+  改完执行 docker compose up -d 重新应用。
+  想关掉口令：UGNOTE_PASSWORD= 留空（仅限完全可信的内网）。
+
+■ 数据放在哪儿
+  data/  记忆库（memories.json / todos.json / suggestions.json / logs_index.json）
+  logs/  日志 markdown 和图片（_assets）
+  out/   导出的 ugnote/md/html/txt/docx，以及整站备份 zip
+  conv/  访谈原文（对话记录）
+  这四个目录挂成容器里的 /data /logs /out /conv，重建容器、升级镜像都不会丢。
+
+  想把电脑上现有的内容搬过来（二选一）：
+  a) 手动：把 工坊 里的 data\ 日志\ 输出\ 分别拷成这里的 data\ logs\ out\
+  b) 省事：电脑上打开导出页 →「整站备份 · 换机器用」→ 导出 zip，
+     新机器起来后在同一张卡上点「从备份包恢复…」选这个 zip，
+     记忆、日志、照片、待办、建议、对话记录、AI 密钥一次全回来。
+
+■ 出问题了先看日志
+  docker logs ugnote-studio --tail 50
+
+■ 完整说明（部署方式、坑、安全提醒、备份）
+  同目录的 Docker部署.md

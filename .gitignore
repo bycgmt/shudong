@@ -1,0 +1,33 @@
+# —— 个人数据，一律不上传 ——
+data/
+日志/
+输出/
+对话记录/
+解析结果/
+_备份/
+_发布/
+
+# 本地运行日志
+*.log
+_run*.log
+_t*.log
+
+# 密钥 / 环境
+.env
+.env.local
+
+# 备份文件
+*.bak
+启动.bat.bak
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 系统杂项
+.DS_Store
+Thumbs.db
+
+# 个人收款码，不公开
+static/donate/

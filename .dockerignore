@@ -1,0 +1,14 @@
+# 容器构建时不需要的东西（减小上下文、避免把历史数据塞进镜像）
+data
+日志
+输出
+解析结果
+tools
+__pycache__
+*.pyc
+*.pyo
+_test_*.py
+err.log
+output
+*.ugnote
+*.zip

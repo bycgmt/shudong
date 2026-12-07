@@ -1,0 +1,42 @@
+# AI 日志工坊 · 同一台 NAS 上跑多套（每人一个独立容器，互不干扰）
+# 用法：docker compose -f docker-compose.多套实例.yml up -d
+# 想加/减一套就复制一段 service 块，改容器名、端口、密码、数据目录
+
+services:
+  # ---- 第一套：我自己 ----
+  ugnote-me:
+    image: ugnote-studio:1.2
+    container_name: ugnote-me
+    restart: unless-stopped
+    ports:
+      - "8899:8899"                      # 访问 http://NAS_IP:8899
+    environment:
+      TZ: Asia/Shanghai
+      UGNOTE_HOST: 0.0.0.0
+      UGNOTE_PORT: "8899"
+      UGNOTE_PASSWORD: "123456"
+      UGNOTE_CONV_DIR: /conv
+    volumes:
+      - ./me/data:/data
+      - ./me/logs:/logs
+      - ./me/out:/out
+      - ./me/conv:/conv
+
+  # ---- 第二套：老婆/家人 ----
+  ugnote-wife:
+    image: ugnote-studio:1.2
+    container_name: ugnote-wife
+    restart: unless-stopped
+    ports:
+      - "8898:8899"                      # 访问 http://NAS_IP:8898
+    environment:
+      TZ: Asia/Shanghai
+      UGNOTE_HOST: 0.0.0.0
+      UGNOTE_PORT: "8899"                # 容器内部一律 8899，靠外面端口区分
+      UGNOTE_PASSWORD: "654321"
+      UGNOTE_CONV_DIR: /conv
+    volumes:
+      - ./wife/data:/data
+      - ./wife/logs:/logs
+      - ./wife/out:/out
+      - ./wife/conv:/conv
