@@ -72,7 +72,7 @@
 docker run -d --name shudong \
   -p 8899:8899 \
   -e TZ=Asia/Shanghai \
-  -e UGNOTE_PASSWORD=换成你自己的口令 \
+  -e UGNOTE_PASSWORD=123456 \
   -v ./data:/data \
   -v ./logs:/logs \
   -v ./out:/out \
@@ -93,7 +93,7 @@ services:
       - "8899:8899"
     environment:
       TZ: Asia/Shanghai
-      UGNOTE_PASSWORD: "换成你自己的口令"
+      UGNOTE_PASSWORD: "123456"   # 默认就是 123456，建议改成自己的
     volumes:
       - ./data:/data
       - ./logs:/logs
@@ -101,7 +101,7 @@ services:
       - ./conv:/conv
 ```
 
-然后浏览器打开 `http://你的机器IP:8899`，输口令进去。
+然后浏览器打开 `http://你的机器IP:8899`，默认口令 `123456`。**能用起来之后一定记得改掉**，改完重启容器即可。
 
 四个目录都要挂出来，尤其 `data` 和 `logs`——那是你的日记和配置，容器删了它们还在。
 
@@ -133,7 +133,7 @@ python app.py
 ### 3. 第一次打开要做的三件事
 
 1. **填 AI 接口。** 点右上角「接口设置」（或者设置页），把地址、模型名、Key 填进去。★这一项不填，一句也聊不起来。
-2. **改口令。** 默认口令是 `123456`，在设置里改掉，或者启动时用 `UGNOTE_PASSWORD` 指定。
+2. **改口令。** 默认口令是 `123456`，把 compose 或 `docker run` 里的 `UGNOTE_PASSWORD` 换一个，重启容器就生效。
 3. **随便聊两句试试。** 比如「今天有点累，但说不上来为什么」，看看它怎么接。
 
 AI 接口只要是 OpenAI 兼容格式的都能用：
@@ -283,6 +283,12 @@ docker pull bycgmt/shudong:latest
 放在 GitHub 上，是因为有几个朋友问能不能也跑一个。你要是也在用，遇到问题、觉得别扭的地方，直接开个 issue，我会看。代码是公开的，你想 clone 下来改成自己的版本，随便。
 
 至于赞助——如果这个小东西刚好对你有用，感兴趣的话，可以请我喝杯咖啡：<https://afdian.com/a/bycgmt> 。不发电也能完整使用，功能不会锁。
+
+---
+
+## 许可
+
+MIT。拿去用、拿去改、再分发都行，保留版权声明即可。
 
 ---
 
