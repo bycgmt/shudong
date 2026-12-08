@@ -191,6 +191,92 @@
       });
     }
 
+    /* ---- 微信对话：文字 / 图片 / 语音都能翻 */
+    var wxDay = "";
+    function esc(s) {
+      return String(s === undefined || s === null ? "" : s)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+    var PLAYABLE = ["mp3", "wav", "m4a", "ogg", "amr"];
+
+    function voiceHtml(v) {
+      var dur = v.duration ? v.duration + "″" : "语音";
+      var ext = String(v.ext || "").toLowerCase();
+      var html = "";
+      if (PLAYABLE.indexOf(ext) >= 0) {
+        html = '<audio controls preload="none" class="wxaudio" src="' + v.url + '"></audio>';
+      } else {
+        html = '<a class="wxvoice" href="' + v.url + '" download>语音 ' + esc(dur)
+             + '（' + esc(ext || "未知格式") + '，浏览器放不了，点这儿下载）</a>';
+      }
+      if (v.text) html += '<div class="wxsay">转出来的话：' + esc(v.text) + "</div>";
+      return html;
+    }
+
+    function rowHtml(m) {
+      var t = stamp(m.t);
+      var mine = m.role === "user";
+      var body = "";
+      if (m.images && m.images.length) {
+        body += '<div class="wxpics">';
+        m.images.forEach(function (im) {
+          body += '<a href="' + im.url + '" target="_blank" rel="noopener">'
+               + '<img class="wxthumb" loading="lazy" src="' + im.url + '" alt="微信图片"></a>';
+        });
+        body += "</div>";
+      }
+      if (m.voices && m.voices.length) {
+        m.voices.forEach(function (v) { body += '<div class="wxvoice-row">' + voiceHtml(v) + "</div>"; });
+      }
+      var txt = (m.text || "").replace(/^\[图片\]\s*/i, "").replace(/^\[语音.*?\]\s*/i, "");
+      if (txt || !body) body += '<div class="wxtxt">' + esc(txt || m.text || "") + "</div>";
+      return '<div class="wxrow ' + (mine ? "me" : "ai") + '"><span class="wxtime">' + t + "</span>"
+           + '<span class="wxwho">' + (mine ? "我" : "它") + "</span>"
+           + '<div class="wxbody">' + body + "</div></div>";
+    }
+
+    function paintChat(r) {
+      var sel = $("wxChatDay");
+      var days = (r && r.days) || [];
+      if (sel) {
+        sel.innerHTML = days.length
+          ? days.slice().reverse().map(function (d) {
+              return '<option value="' + d + '"' + (d === r.date ? " selected" : "") + ">" + d + "</option>";
+            }).join("")
+          : '<option value="">还没有记录</option>';
+      }
+      var box = $("wxChatBody");
+      if (!box) return;
+      var items = (r && r.items) || [];
+      if (!items.length) {
+        box.innerHTML = '<div class="hint">这天还没有记录。你在微信里说句什么，它就会出现在这儿。</div>';
+        return;
+      }
+      box.innerHTML = items.map(rowHtml).join("");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function loadChat(date) {
+      wxDay = date || wxDay || "";
+      var url = "/api/wechat/day" + (wxDay ? "?date=" + encodeURIComponent(wxDay) : "");
+      hideBar("bar10");
+      api(url).then(function (r) {
+        if (!r || !r.ok) { showBar("bar10", "读取失败：" + ((r && r.error) || "未知原因"), "err"); return; }
+        paintChat(r);
+      }).catch(function (e) { showBar("bar10", "网络不通：" + e, "err"); });
+    }
+
+    if ($("btnWxChat")) {
+      $("btnWxChat").addEventListener("click", function () { loadChat(); });
+    }
+    if ($("btnWxChatReload")) {
+      $("btnWxChatReload").addEventListener("click", function () { loadChat(); });
+    }
+    if ($("wxChatDay")) {
+      $("wxChatDay").addEventListener("change", function () { loadChat(this.value); });
+    }
+
     if ($("btnWxDigest")) {
       var wxDigestForce = false;
       $("btnWxDigest").addEventListener("click", function () {

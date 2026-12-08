@@ -11,7 +11,8 @@
   · context_token 必须原样回传，否则消息路由不到会话
   · 用户发一条消息后 24 小时内最多回 10 条（用户再发一条就重置）
   · errcode -14 表示会话过期，只能重新扫码
-  · 媒体走 CDN + AES-128-ECB，第一版只处理纯文本
+  · 媒体走 CDN + AES-128-ECB：发图是「加密上传」，收图/收语音是「下载后解密」，
+    两边用的是同一套 aes_ecb
 
 只用标准库，镜像里没有 pip。
 """
@@ -41,9 +42,14 @@ BOT_AGENT = "UGNOTE/1.3"
 
 MSG_TEXT = 1
 MSG_IMAGE = 2        # MessageItem.type：1=文字 2=图片
+MSG_VOICE = 3        # MessageItem.type：3=语音（协议没写死，解析时以 item 结构为准）
 MSG_BOT = 2          # message_type：1=用户 2=机器人
 STATE_FINISH = 2     # message_state：0=NEW 1=GENERATING 2=FINISH
 MEDIA_IMAGE = 1      # getuploadurl 的 media_type
+MEDIA_VOICE = 2      # getuploadurl 的 media_type（语音）
+
+DEBOUNCE_DEFAULT = 4.0     # 连发几条时，等这么多秒没有新消息再一起回
+MAX_MEDIA_BYTES = 20 * 1024 * 1024   # 单个媒体最大 20MB，超过就只记一笔不落盘
 
 # 第一次绑定之后，让用户在微信里帮他改个名字和头像
 INTRO_TEXT = ("绑定好啦。麻烦帮我在微信里改两件事：名字改成「树洞日志」，"
@@ -222,14 +228,147 @@ def send_image(base, token, to_user_id, context_token, path):
 
 
 def extract_text(msg):
-    """从 getupdates 的一条消息里取文本；非文本（图片/语音/文件）返回空串"""
-    parts = []
+    """只要文本部分（老接口留着，别让别处调用断掉）"""
+    return parse_items(msg)["text"]
+
+
+# ---------------------------------------------------------------- 入站媒体：图片 / 语音
+
+def _aes_key_bytes(aes_key):
+    """协议里的 aes_key 是 base64(十六进制字符串)；也兼容 base64(原始 16 字节)"""
+    if not aes_key:
+        return b""
+    try:
+        raw = base64.b64decode(aes_key)
+    except Exception:
+        return b""
+    if len(raw) == 16:
+        return raw
+    try:
+        return bytes.fromhex(raw.decode("ascii"))
+    except Exception:
+        return b""
+
+
+def sniff_ext(data, kind="image"):
+    """按文件头猜扩展名——微信不告诉我们到底存的是什么格式"""
+    if not data:
+        return "bin"
+    b = data[:16]
+    if b[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if b[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "webp"
+    if b[:4] == b"RIFF" and b[8:12] == b"WAVE":
+        return "wav"
+    if b[:4] == b"fLaC":
+        return "flac"
+    if b[:3] == b"ID3" or b[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xfa"):
+        return "mp3"
+    if b[:9] == b"#!SILK_V3" or b[:9] == b"#!SILK_V2":
+        return "silk"
+    if b[:5] == b"#!AMR":
+        return "amr"
+    if b[:4] == b"OggS":
+        return "ogg"
+    if b[4:8] == b"ftyp":
+        return "m4a"
+    return "jpg" if kind == "image" else "bin"
+
+
+def download_media(media, cdn_base=CDN_BASE, timeout=60):
+    """拉一条入站媒体并解密，返回 {"data": bytes, "ext": "jpg"}
+
+    和 upload_image 是对称的：那边加密上传，这边下载完用 aes_key 解开。
+    字节长什么样由文件头决定（微信的语音是 SILK，浏览器放不了，得转码）。
+    """
+    if not isinstance(media, dict):
+        raise WeChatError("媒体描述不是字典：%r" % (media,))
+    url = (media.get("url") or media.get("download_url") or media.get("encrypt_url")
+           or media.get("cdn_url") or media.get("downloadUrl") or "")
+    param = (media.get("encrypt_query_param") or media.get("encrypted_query_param")
+             or media.get("query_param") or media.get("encryptQueryParam") or "")
+    filekey = media.get("filekey") or ""
+    if not url and param:
+        url = "%s/download?encrypted_query_param=%s" % (
+            cdn_base.rstrip("/"), urllib.parse.quote(param, safe=""))
+        if filekey:
+            url += "&filekey=" + urllib.parse.quote(filekey, safe="")
+    if not url:
+        raise WeChatError("媒体项里找不到下载地址")
+
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+    except urllib.error.HTTPError as e:
+        raise WeChatError("CDN 下载失败 HTTP %s %s" % (e.code, (e.read() or b"")[:200]))
+    except Exception as e:
+        raise WeChatError("CDN 下载失败 %s %s" % (type(e).__name__, e))
+
+    if len(data) > MAX_MEDIA_BYTES:
+        raise WeChatError("文件 %.1fMB，超过上限，先不落盘" % (len(data) / 1048576.0))
+
+    key = _aes_key_bytes(media.get("aes_key") or media.get("aeskey") or media.get("aesKey") or "")
+    encrypt_type = media.get("encrypt_type", media.get("encryptType", 1))
+    if key and len(data) % 16 == 0 and encrypt_type != 0:
+        plain = aes_ecb.decrypt(data, key)
+        if plain:
+            data = plain
+    ext = sniff_ext(data, media.get("kind") or "image")
+    return {"data": data, "ext": ext}
+
+
+def _item_payload(item):
+    """图片/语音的实体字段可能嵌在 image_item / voice_item 里，也可能直接摊在 item 上"""
+    for k in ("image_item", "voice_item", "file_item", "video_item"):
+        v = item.get(k)
+        if isinstance(v, dict):
+            return v
+    return item
+
+
+def parse_items(msg):
+    """把一条消息拆成 {text, images, voices, others}
+
+    每个图片/语音记成 {"media": 媒体描述, "duration": 秒, "text": 微信自带的转写(若有)}
+    """
+    out = {"text": "", "images": [], "voices": [], "others": 0}
+    texts = []
     for it in (msg.get("item_list") or []):
-        if it.get("type") == MSG_TEXT:
-            t = ((it.get("text_item") or {}).get("text") or "").strip()
-            if t:
-                parts.append(t)
-    return "\n".join(parts).strip()
+        if not isinstance(it, dict):
+            continue
+        t = it.get("type")
+        if t == MSG_TEXT and "image_item" not in it and "voice_item" not in it:
+            s = ((it.get("text_item") or {}).get("text") or "").strip()
+            if s:
+                texts.append(s)
+            continue
+
+        payload = _item_payload(it)
+        media = payload.get("media")
+        if not isinstance(media, dict):
+            media = payload
+        rec = {
+            "media": media,
+            "duration": (payload.get("duration") or payload.get("playtime")
+                          or payload.get("voice_length") or payload.get("seconds") or 0),
+            "text": ((payload.get("voice_text") or payload.get("voice2text")
+                      or payload.get("transcript") or payload.get("text") or "")).strip()
+            if isinstance(payload, dict) else "",
+        }
+        if t == MSG_IMAGE or "image_item" in it:
+            out["images"].append(rec)
+        elif t == MSG_VOICE or "voice_item" in it:
+            out["voices"].append(rec)
+        else:
+            out["others"] += 1
+    out["text"] = "\n".join(texts).strip()
+    return out
 
 
 class Manager:
@@ -246,6 +385,11 @@ class Manager:
         self.state_file = self.dir / "wechat_state.json"
         self.log_file = self.dir / "wechat.log"
         self.inbox_dir = self.dir / "wx_days"     # 按天存的完整对话，提炼日记时用
+        self.media_dir = self.dir / "wx_media"    # 微信里发来的图片/语音，按天存
+        self.debounce = DEBOUNCE_DEFAULT          # 连发几条时，等这么久没新的再一起回
+        self._pending = []                        # 防抖缓冲：[{rec, frm, ctx}]
+        self._pending_lock = threading.Lock()
+        self._pending_timer = None
         self.on_message = on_message
         self.on_proactive = None       # 到点让 AI 起个话头，返回一句要发的话
         self.cred = self._load_json(self.cred_file)
@@ -282,7 +426,7 @@ class Manager:
             return []
 
     # ---- 按天存的完整对话（提炼日记的唯一原料）
-    def _inbox_add(self, role, text):
+    def _inbox_add(self, role, text, kind="", media=None):
         try:
             self.inbox_dir.mkdir(parents=True, exist_ok=True)
             date = time.strftime("%Y-%m-%d")
@@ -290,7 +434,12 @@ class Manager:
             data = self._load_json(p)
             if not isinstance(data, list):
                 data = []
-            data.append({"t": int(time.time()), "role": role, "text": (text or "")[:4000]})
+            rec = {"t": int(time.time()), "role": role, "text": (text or "")[:4000]}
+            if kind:
+                rec["kind"] = kind
+            if media:
+                rec["media"] = media
+            data.append(rec)
             self._save_json(p, data)
         except Exception:
             pass
@@ -348,13 +497,15 @@ class Manager:
 
     # ---- 主动消息：隔一段随机时间自己起个话头
     def configure(self, opts=None, on_proactive=None):
-        """opts: {enabled, min, max}，单位小时"""
+        """opts: {enabled, min, max}，单位小时；可带 debounce（秒）"""
         if opts:
             self._pro_opts.update({
                 "enabled": bool(opts.get("enabled")),
                 "min": float(opts.get("min") or 2),
                 "max": float(opts.get("max") or 6),
             })
+            if opts.get("debounce") is not None:
+                self.debounce = max(0.0, min(30.0, float(opts.get("debounce") or 0)))
         if on_proactive is not None:
             self.on_proactive = on_proactive
         self._ensure_proactive()
@@ -486,25 +637,109 @@ class Manager:
         if allow and frm and frm != allow:
             self._log("in", action="drop", reason="白名单外", frm=frm)
             return                              # 白名单外的消息一律不理
-        text = extract_text(msg)
-        if not text:
-            text = "（这条不是文字，暂时只认文字，图片去网页发）"
+
+        parts = parse_items(msg)
+        text = parts["text"]
+        images, voices = [], []
+        for i, rec in enumerate(parts["images"][:6]):
+            images.append(self._save_media(rec, mid, "img%d" % i, "image"))
+        for i, rec in enumerate(parts["voices"][:4]):
+            it = self._save_media(rec, mid, "voice%d" % i, "voice")
+            it["duration"] = int(rec.get("duration") or it.get("duration") or 0)
+            if not it.get("text") and rec.get("text"):
+                it["text"] = rec["text"]        # 微信自带的转写，有就白用
+            voices.append(it)
+
         ctx = msg.get("context_token") or ""
         if ctx:                     # 主动发消息（测试按钮）要用最近一次的会话上下文
             self.state["ctx"] = ctx
             self._save_json(self.state_file, self.state)
-        self._log("in", action="queue", frm=frm, text=text[:300], mid=str(mid or ""),
+
+        if not (text or images or voices):
+            self._log("in", action="skip", reason="没内容（表情/系统消息）", frm=frm)
+            return
+
+        preview = text or ("[图片×%d]" % len(images) if images else "")
+        if not preview and voices:
+            preview = "[语音×%d]" % len(voices)
+        self._log("in", action="queue", frm=frm, text=preview[:300], mid=str(mid or ""),
+                  images=len(images), voices=len(voices),
                   ctx=(ctx[:16] + "…") if ctx else "")
-        self._inbox_add("user", text)
-        self._q.put((frm, ctx, text))
+
+        # 逐条记进当天记录：图和语音各记各的，提炼日记时才知道那天发过什么
+        if text:
+            self._inbox_add("user", text)
+        for it in images:
+            self._inbox_add("user", "[图片] " + (it.get("name") or "（没存下来）"),
+                            kind="image", media=it)
+        for it in voices:
+            self._inbox_add("user", "[语音 %d″] %s" % (it.get("duration") or 0, it.get("text") or ""),
+                            kind="voice", media=it)
+
+        self._push({"text": text, "images": images, "voices": voices}, frm, ctx)
+
+    # ---- 入站媒体落盘：解密后的原文件直接写到 wx_media/<日期>/
+    def _save_media(self, rec, mid, tag, kind):
+        date = time.strftime("%Y-%m-%d")
+        out = {"kind": kind, "name": "", "date": date, "ext": "",
+               "duration": int(rec.get("duration") or 0), "text": rec.get("text") or "",
+               "error": ""}
+        try:
+            got = download_media(rec.get("media") or {})
+            d = self.media_dir / date
+            d.mkdir(parents=True, exist_ok=True)
+            stamp = str(mid or uuid.uuid4().hex[:10]).replace("/", "_").replace("\\", "_")
+            name = "%s_%s.%s" % (stamp, tag, got["ext"])
+            (d / name).write_bytes(got["data"])
+            out["name"] = name
+            out["path"] = str(d / name)
+            out["ext"] = got["ext"]
+            out["size"] = len(got["data"])
+        except Exception as e:
+            out["error"] = "%s %s" % (type(e).__name__, e)
+            self._log("error", action="media", error=out["error"], tag=tag, kind=kind)
+        return out
+
+    # ---- 防抖：连发好几条时先攒着，吵完再一次性回，而不是一句一句蹦
+    def _push(self, rec, frm, ctx):
+        if self.debounce <= 0:
+            self._q.put((frm, ctx, rec))
+            return
+        with self._pending_lock:
+            self._pending.append({"rec": rec, "frm": frm, "ctx": ctx})
+            if self._pending_timer:
+                self._pending_timer.cancel()          # 又来一条，窗口重新开始数
+            t = threading.Timer(self.debounce, self._flush)
+            t.daemon = True
+            self._pending_timer = t
+            t.start()
+
+    def _flush(self):
+        with self._pending_lock:
+            batch = self._pending
+            self._pending = []
+            self._pending_timer = None
+        if not batch:
+            return
+        text = "\n".join((b["rec"].get("text") or "") for b in batch).strip("\n")
+        images = [x for b in batch for x in (b["rec"].get("images") or [])]
+        voices = [x for b in batch for x in (b["rec"].get("voices") or [])]
+        frm = next((b["frm"] for b in batch if b["frm"]), "")
+        ctx = next((b["ctx"] for b in reversed(batch) if b["ctx"]), "")
+        if len(batch) > 1:
+            self._log("in", action="merge", n=len(batch),
+                      images=len(images), voices=len(voices))
+        self._q.put((frm, ctx, {"text": text, "images": images, "voices": voices}))
 
     # ---- 工作线程：AI 生成 + 回复
     def _work(self):
         while not self._stop.is_set():
             try:
-                frm, ctx, text = self._q.get(timeout=1)
+                frm, ctx, payload = self._q.get(timeout=1)
             except queue.Empty:
                 continue
+            if isinstance(payload, str):           # 老调用方传字符串也认
+                payload = {"text": payload, "images": [], "voices": []}
             base = self.cred.get("base") or DEFAULT_BASE
             token = self.cred.get("token") or ""
 
@@ -517,7 +752,7 @@ class Manager:
                 if self.on_message:
                     stop_typing = self._typing_loop(base, token, frm, ctx)
                     try:
-                        reply = self.on_message(text, {"from": frm, "context": ctx})
+                        reply = self.on_message(payload, {"from": frm, "context": ctx})
                     finally:
                         stop_typing()
             except Exception as e:

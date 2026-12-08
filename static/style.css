@@ -653,7 +653,7 @@ body.as-h5 .todo-row .mem-x,body.as-h5 .mem-row .mem-x{opacity:.6}
 .set-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
 @media (max-width:720px){
   .svc-item .ghost.tiny{margin-left:auto}.set-cols{grid-template-columns:1fr}}
-.set-cards{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+.set-cards{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:stretch}
 @media (max-width:1080px){.set-cards{grid-template-columns:1fr}}
 .set-cards .span-2{grid-column:1 / -1}
 .set-tabs{display:flex;gap:6px;flex-wrap:wrap}
@@ -1145,3 +1145,47 @@ body:not(.as-h5):not(.log-editing) .log-grid > .card:nth-child(2){max-height:cal
 }
 /* 手机端这两个小格子小一点，留出提示文字的位置 */
 body.as-h5 .time-part{width:64px;flex:0 0 64px}
+
+/* ---------------- 微信对话查看：图片缩略 / 语音条目 ---------------- */
+.wxchat{
+  max-height:52vh;overflow:auto;margin-top:10px;
+  background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+  padding:4px 12px;
+}
+.wxrow{
+  display:flex;gap:8px;align-items:flex-start;
+  padding:9px 0;border-bottom:1px solid var(--line-soft);
+}
+.wxrow:last-child{border-bottom:0}
+.wxtime{
+  flex:0 0 auto;font-size:11.5px;color:var(--ink-2);
+  font-variant-numeric:tabular-nums;padding-top:2px;
+}
+.wxwho{
+  flex:0 0 auto;font-size:11.5px;font-weight:700;padding:1px 6px;border-radius:8px;
+  background:var(--green-soft);color:var(--green);height:18px;line-height:16px;
+}
+.wxrow.ai .wxwho{background:var(--amber-soft);color:var(--brown)}
+.wxbody{flex:1;min-width:0}
+.wxtxt{white-space:pre-wrap;word-break:break-word}
+.wxpics{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px}
+.wxthumb{
+  width:104px;height:104px;object-fit:cover;border-radius:10px;
+  border:1px solid var(--line);background:var(--line-soft);cursor:zoom-in;
+}
+.wxvoice-row{margin:4px 0}
+.wxaudio{width:100%;max-width:280px;height:34px}
+.wxvoice{
+  display:inline-block;padding:6px 12px;border-radius:10px;
+  background:var(--amber-soft);color:var(--brown-deep);font-size:13px;text-decoration:none;
+}
+.wxsay{font-size:12.5px;color:var(--ink-2);margin-top:4px}
+body.as-h5 .wxthumb{width:88px;height:88px}
+
+/* 语音转写的服务商选项，跟上面 .chip 一个样子，单独一套避免串到聊天那边 */
+.achip{
+  font-size:11.5px;padding:4px 10px;border:1px solid var(--line);border-radius:16px;
+  background:var(--card);cursor:pointer;color:var(--ink-2);transition:.15s;user-select:none;
+}
+.achip:hover{border-color:var(--brown);color:var(--brown-deep)}
+.achip.sel{background:var(--brown);border-color:var(--brown);color:#FFF7EC}

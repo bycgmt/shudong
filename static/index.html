@@ -9,7 +9,7 @@
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <meta name="theme-color" content="#F5EFE4">
 <link rel="manifest" href="/static/manifest.webmanifest">
-<link rel="stylesheet" href="/static/style.css?v=82">
+<link rel="stylesheet" href="/static/style.css?v=85">
 </head>
 <body>
 <div class="auth-mask" id="authMask" hidden>
@@ -482,10 +482,35 @@
                 </div>
 
                 <div class="sepline"></div>
+                <label>语音转文字（单独一套帐，留空就沿用上面那套）</label>
+                <div class="presets" id="asrPresets">
+                  <span class="achip" data-base="https://api.xiaomimimo.com/v1" data-model="mimo-v2.5-asr">小米 MiMo</span>
+                  <span class="achip" data-base="https://api.openai.com/v1" data-model="whisper-1">OpenAI</span>
+                  <span class="achip" data-base="https://api.groq.com/openai/v1" data-model="whisper-large-v3">Groq</span>
+                  <span class="achip" data-base="https://api.siliconflow.cn/v1" data-model="FunAudioLLM/SenseVoiceSmall">硅基流动</span>
+                  <span class="achip" data-base="" data-model="">用聊天那套</span>
+                </div>
+                <input id="wx_asr_base" type="text" placeholder="接口地址（点选项自动填）" autocomplete="off" style="margin-top:8px">
+                <input id="wx_asr_key" type="password" placeholder="Key（留空=用聊天那套）" autocomplete="off" style="margin-top:8px">
+                <input id="wx_asr_model" type="text" placeholder="模型名（点选项自动填）" autocomplete="off" style="margin-top:8px">
+                <div class="hint">点一下就填好接口和模型，你只要填自己的 Key。跟聊天那套互不干扰；两条调用方式都会试，失败原因写运行日志。</div>
+
+                <label style="margin-top:12px">连发几条时，等多久再一起回</label>
+                <select id="wx_debounce">
+                  <option value="0">不等，逐条回</option>
+                  <option value="2">等 2 秒</option>
+                  <option value="4">等 4 秒（默认）</option>
+                  <option value="6">等 6 秒</option>
+                  <option value="10">等 10 秒</option>
+                </select>
+                <div class="hint">你连着发三句，它只回一次，把三句当成一段话说。</div>
+
+                <div class="sepline"></div>
                 <div class="tool-row">
                   <span class="hint" style="margin:0">发了没收到？翻运行日志看看到底发没发出去、网关回了什么。</span>
                 </div>
                 <div class="tool-row">
+                  <button class="ghost tiny" id="btnWxChat" data-open="modalWxChat">看微信对话</button>
                   <button class="ghost tiny" id="btnWxLog">看运行日志</button>
                   <button class="ghost tiny" id="btnWxLogClear">清空显示</button>
                 </div>
@@ -577,6 +602,29 @@
         </div>
       </section>
 
+    </div>
+  </div>
+</div>
+
+<!-- ========== 弹窗：微信对话（图片 / 语音都在这里） ========== -->
+<div class="overlay" id="modalWxChat">
+  <div class="modal wide">
+    <div class="modal-head">
+      <h3>微信对话</h3>
+      <button class="modal-close" data-close="modalWxChat">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="tool-row">
+        <select id="wxChatDay"></select>
+        <button class="ghost tiny" id="btnWxChatReload">刷新</button>
+        <span class="hint" style="margin:0">你在微信里发的图和语音都在这儿，点图看大图。</span>
+      </div>
+      <div class="wxchat" id="wxChatBody"></div>
+      <div class="msgbar" id="bar10"></div>
+    </div>
+    <div class="modal-foot">
+      <span class="grow"></span>
+      <button class="ghost" data-close="modalWxChat">关掉</button>
     </div>
   </div>
 </div>
@@ -719,13 +767,13 @@
     </div>
   </div>
 </div>
-<script src="/static/core.js?v=21"></script>
+<script src="/static/core.js?v=24"></script>
 <script src="/static/chat.js?v=21"></script>
 <script src="/static/memory.js?v=11"></script>
 <script src="/static/logs.js?v=22"></script>
 <script src="/static/suggest.js?v=22"></script>
 <script src="/static/export.js?v=19"></script>
-<script src="/static/wx.js?v=4"></script>
+<script src="/static/wx.js?v=5"></script>
 <script src="/static/tour.js?v=18"></script>
 </body>
 </html>

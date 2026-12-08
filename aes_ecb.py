@@ -1,7 +1,9 @@
-"""纯标准库 AES-128-ECB 加密（只做加密，不做解密）
+"""纯标准库 AES-128-ECB 加解密
 
-微信 CDN 传图要求 AES-128-ECB + PKCS7 填充，而这套工坊坚持不用 pip，
+微信 CDN 传媒体要求 AES-128-ECB + PKCS7 填充，而这套工坊坚持不用 pip，
 所以这里手写一份。速度够用：640px 的图几毫秒就过。
+
+发图要 encrypt，收图/收语音要 decrypt —— 两边都在这一个文件里，别分家。
 """
 
 
@@ -108,3 +110,83 @@ def encrypt(data, key):
     for i in range(0, len(buf), 16):
         out += encrypt_block(buf[i:i + 16], rks)
     return bytes(out)
+
+
+# ---------------------------------------------------------------- 解密（收微信图片/语音用）
+
+def _build_inv_sbox():
+    inv = [0] * 256
+    for i, v in enumerate(SBOX):
+        inv[v] = i
+    return inv
+
+
+INV_SBOX = _build_inv_sbox()
+
+
+def _gmul(a, b):
+    """GF(2^8) 上的乘法，模 0x11B"""
+    r = 0
+    for _ in range(8):
+        if b & 1:
+            r ^= a
+        b >>= 1
+        a = _xtime(a)
+    return r & 0xFF
+
+
+def _inv_shift_rows(s):
+    out = list(s)
+    for r in range(1, 4):
+        for c in range(4):
+            out[r + 4 * c] = s[r + 4 * ((c - r) % 4)]
+    return out
+
+
+def _inv_mix_columns(s):
+    out = list(s)
+    for c in range(4):
+        i = 4 * c
+        a0, a1, a2, a3 = s[i], s[i + 1], s[i + 2], s[i + 3]
+        out[i] = _gmul(a0, 14) ^ _gmul(a1, 11) ^ _gmul(a2, 13) ^ _gmul(a3, 9)
+        out[i + 1] = _gmul(a0, 9) ^ _gmul(a1, 14) ^ _gmul(a2, 11) ^ _gmul(a3, 13)
+        out[i + 2] = _gmul(a0, 13) ^ _gmul(a1, 9) ^ _gmul(a2, 14) ^ _gmul(a3, 11)
+        out[i + 3] = _gmul(a0, 11) ^ _gmul(a1, 13) ^ _gmul(a2, 9) ^ _gmul(a3, 14)
+    return out
+
+
+def decrypt_block(block, round_keys):
+    s = list(block)
+    _add_round_key(s, round_keys[10])
+    for r in range(9, 0, -1):
+        s = _inv_shift_rows(s)
+        s = [INV_SBOX[b] for b in s]
+        _add_round_key(s, round_keys[r])
+        s = _inv_mix_columns(s)
+    s = _inv_shift_rows(s)
+    s = [INV_SBOX[b] for b in s]
+    _add_round_key(s, round_keys[0])
+    return bytes(s)
+
+
+def unpad(data):
+    """去掉 PKCS7 填充；填充不合法就原样返回（宁可不裁，也别把文件截坏）"""
+    if not data:
+        return data
+    n = data[-1]
+    if n < 1 or n > 16 or n > len(data):
+        return data
+    if data[-n:] != bytes([n]) * n:
+        return data
+    return data[:-n]
+
+
+def decrypt(cipher, key):
+    """AES-128-ECB 解密 + 去 PKCS7。密文长度不是 16 的倍数时会截掉尾巴"""
+    if len(cipher) % 16:
+        cipher = cipher[:len(cipher) - (len(cipher) % 16)]
+    rks = _expand_key(key)
+    out = bytearray()
+    for i in range(0, len(cipher), 16):
+        out += decrypt_block(cipher[i:i + 16], rks)
+    return unpad(bytes(out))

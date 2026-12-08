@@ -21,7 +21,8 @@ const hooks = { chat: null, plan: null, memory: null, logs: null, export: null }
 
 /* ---------------- 设置持久化 ---------------- */
 const SFIELDS = ["base", "key", "model", "mode", "density", "notebook", "section",
-                 "wx_persona", "wx_gap_min", "wx_gap_max", "wx_digest_hour", "wx_digest_min", "auth_age"];
+                 "wx_persona", "wx_gap_min", "wx_gap_max", "wx_digest_hour", "wx_digest_min",
+                 "wx_debounce", "wx_asr_base", "wx_asr_key", "wx_asr_model", "auth_age"];
 const SBOOLS = ["useLogs", "wx_proactive", "autoSum"];   // 勾选框类的设置
 const SBOOL_DEFAULT = { useLogs: true, wx_proactive: false, autoSum: true };   // 自动整理默认开着
 let _saveTimer = null;
@@ -47,6 +48,12 @@ function applySettingsToUI() {
   if ($("wx_digest_hour") && !$("wx_digest_hour").value) $("wx_digest_hour").value = "22";
   if ($("wx_digest_min") && !$("wx_digest_min").value) $("wx_digest_min").value = "0";
   if ($("auth_age") && !$("auth_age").value) $("auth_age").value = "30";
+  // 下拉框空着会显示成第一项（「不等」），实际默认是 4 秒，别让显示和后台不一致
+  if ($("wx_debounce") && !$("wx_debounce").value) {
+    $("wx_debounce").value = "4";
+  } else if ($("wx_debounce") && ["0", "2", "4", "6", "10"].indexOf($("wx_debounce").value) < 0) {
+    $("wx_debounce").value = "4";
+  }
 }
 
 function loadSettings() {
@@ -94,7 +101,8 @@ function saveSettings(field) {
     if (!$(f)) return;
     let v = $(f).value;
     // 手机上粘贴密钥极容易带换行和空格，存之前削掉
-    if (f === "base" || f === "key" || f === "model") {
+    if (f === "base" || f === "key" || f === "model" || f === "wx_asr_base"
+        || f === "wx_asr_key" || f === "wx_asr_model") {
       const t = cleanField(v);
       if (t !== v) $(f).value = t;
       v = t;
@@ -598,6 +606,23 @@ function initCore() {
       saveSettings();
     });
   });
+
+  // 语音转写的服务商选项：点一下把接口地址和模型名都填好，只用自己填 Key
+  const asrChips = document.querySelectorAll(".achip");
+  const asrSel = (base) => {
+    asrChips.forEach((c) => c.classList.toggle("sel", (c.dataset.base || "") === (base || "")));
+  };
+  asrChips.forEach((chip) => {
+    chip.addEventListener("click", () => {
+      asrChips.forEach((c) => c.classList.remove("sel"));
+      chip.classList.add("sel");
+      $("wx_asr_base").value = chip.dataset.base || "";
+      $("wx_asr_model").value = chip.dataset.model || "";
+      saveSettings();
+    });
+  });
+  // 配置反填完之后把当前选中的那颗亮起来
+  setTimeout(() => asrSel(($("wx_asr_base") || {}).value || ""), 600);
 
   SFIELDS.forEach((f) => {
     const el = $(f);

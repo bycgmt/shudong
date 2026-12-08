@@ -31,7 +31,7 @@ CONFIG_FILE = DATA / "config.json"
 # AI 接口配置：存在服务端，任何设备 / 浏览器打开都是同一份
 CONFIG_FIELDS = ("base", "key", "model", "mode", "density", "notebook", "section",
                  "wx_persona", "wx_proactive", "wx_gap_min", "wx_gap_max", "wx_digest_hour",
-                 "wx_digest_min",
+                 "wx_digest_min", "wx_debounce", "wx_asr_base", "wx_asr_key", "wx_asr_model",
                  "auto_sum", "autoSum", "useLogs", "tour", "auth_age")
 
 _lock = threading.RLock()

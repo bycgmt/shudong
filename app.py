@@ -20,6 +20,8 @@ import io
 import json
 import time
 import re
+import base64
+import uuid
 import shutil
 import tempfile
 import zipfile
@@ -40,7 +42,7 @@ import importers
 import wechat
 import qrlib
 
-APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.4").strip()
+APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.5").strip()
 APP_BUILD = (os.environ.get("UGNOTE_BUILD") or "").strip()
 
 ROOT = Path(__file__).parent
@@ -539,6 +541,13 @@ CT = {
     ".ico": "image/x-icon",
     ".txt": "text/plain; charset=utf-8",
     ".webmanifest": "application/manifest+json; charset=utf-8",
+    ".silk": "application/octet-stream",
+    ".amr": "audio/amr",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
 }
 
 
@@ -598,8 +607,189 @@ def _wx_save_history(items):
         pass
 
 
-def wx_chat(text):
-    """微信来的一条消息 → 回一段文本。同步执行，由 wechat.Manager 的工作线程调用"""
+WX_MEDIA_DIR = storage.DATA / "wx_media"
+
+
+def _wx_media_url(item):
+    """把一个落盘的媒体记成网页能直接取的前端地址"""
+    if not item or not item.get("name"):
+        return ""
+    return ("/api/wechat/media?d=%s&f=%s"
+            % (quote(item.get("date") or ""), quote(item["name"])))
+
+
+def _data_url(path, limit=6 * 1024 * 1024):
+    """本地图片转 data URL，直接喂给能看图的模型"""
+    p = Path(path)
+    try:
+        if not p.exists() or p.stat().st_size > limit:
+            return ""
+        mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                ".gif": "image/gif", ".webp": "image/webp"}.get(p.suffix.lower())
+        if not mime:
+            return ""
+        return "data:%s;base64,%s" % (mime, base64.b64encode(p.read_bytes()).decode())
+    except Exception:
+        return ""
+
+
+AUDIO_MIME = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
+              ".ogg": "audio/ogg", ".amr": "audio/amr", ".flac": "audio/flac",
+              ".silk": "audio/silk"}
+
+
+def _asr_post(url, body, headers, timeout=120):
+    req = urllib.request.Request(url, data=body, method="POST")
+    for k, v in headers.items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", "replace"), ""
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        return e.code, "", "HTTP %s %s" % (e.code, detail)
+    except Exception as e:
+        return 0, "", "%s %s" % (type(e).__name__, e)
+
+
+def _asr_via_transcriptions(base, key, model, p):
+    """OpenAI 那套经典写法：multipart 传到 /audio/transcriptions"""
+    boundary = "----ugnote" + uuid.uuid4().hex
+    parts = [("--%s\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n%s\r\n"
+              % (boundary, model)).encode("utf-8")]
+    head = ("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n" % (boundary, p.name)).encode("utf-8")
+    parts.append(head)
+    parts.append(p.read_bytes())
+    parts.append(("\r\n--%s--\r\n" % boundary).encode("utf-8"))
+    headers = {"Content-Type": "multipart/form-data; boundary=" + boundary}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+        headers["api-key"] = key
+    status, raw, err = _asr_post(base + "/audio/transcriptions", b"".join(parts), headers)
+    if err:
+        return "", err
+    try:
+        got = json.loads(raw)
+    except Exception:
+        return raw.strip(), ""
+    if isinstance(got, dict):
+        return (got.get("text") or "").strip(), ""
+    return "", "转写返回结构不认识（%s）" % raw[:120]
+
+
+def _asr_via_chat(base, key, model, p):
+    """小米 MiMo 这类：把音频塞进 chat/completions 的 input_audio 里"""
+    mime = AUDIO_MIME.get(p.suffix.lower(), "audio/wav")
+    audio = "data:%s;base64,%s" % (mime, base64.b64encode(p.read_bytes()).decode())
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": [
+            {"type": "input_audio", "input_audio": {"data": audio}}]}],
+    }, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+        headers["api-key"] = key
+    status, raw, err = _asr_post(base + "/chat/completions", body, headers)
+    if err:
+        return "", err
+    try:
+        got = json.loads(raw)
+    except Exception:
+        return "", "转写返回不是 JSON（%s）" % raw[:120]
+    try:
+        c = got["choices"][0]["message"]["content"]
+        if isinstance(c, list):
+            c = "".join(x.get("text", "") if isinstance(x, dict) else str(x) for x in c)
+        return (c or "").strip(), ""
+    except Exception:
+        return "", "转写返回结构不认识（%s）" % raw[:120]
+
+
+def _asr_transcribe(cfg, path):
+    """语音转文字：单独一套帐（wx_asr_base/key/model），留空沿用聊天那套
+
+    接口风格自动挑：小米 MiMo 走 chat/completions 的 input_audio，
+    其余走 /audio/transcriptions；一条路不通就换另一条再试。
+    微信语音原生是 SILK，多数接口只收 mp3/wav，这类失败会如实报原因。
+    """
+    model = (cfg.get("wx_asr_model") or "").strip()
+    base = ((cfg.get("wx_asr_base") or "").strip() or (cfg.get("base") or "")).rstrip("/")
+    key = (cfg.get("wx_asr_key") or "").strip() or (cfg.get("key") or "")
+    p = Path(path)
+    if not model:
+        return "", "没配语音转写模型"
+    if not base:
+        return "", "语音转写的接口地址为空"
+    if not p.exists():
+        return "", "语音文件不在了"
+
+    chat_first = "xiaomimimo" in base or p.suffix.lower() in (".wav", ".mp3")
+    order = [( _asr_via_chat, "chat" ), ( _asr_via_transcriptions, "multipart" )] if chat_first \
+        else [(_asr_via_transcriptions, "multipart"), (_asr_via_chat, "chat")]
+    errs = []
+    for fn, tag in order:
+        text, err = fn(base, key, model, p)
+        if text:
+            return text, ""
+        errs.append("%s:%s" % (tag, (err or "空返回")[:160]))
+    return "", "；".join(errs)
+
+
+def _wx_user_content(text, images, voices, cfg, notes):
+    """把这一批消息拼成一条 user 消息
+
+    images 走 OpenAI 的 image_url 结构（data URL），voices 先转文字再塞进正文。
+    只有一条纯文字时仍返回字符串，老模型/老接口不会因为数组结构犯毛病。
+    """
+    lines = []
+    if text:
+        lines.append(text)
+    for i, v in enumerate(voices, 1):
+        dur = int(v.get("duration") or 0)
+        said = (v.get("text") or "").strip()
+        if not said:
+            said, why = _asr_transcribe(cfg, v.get("path") or "")
+            if said:
+                v["text"] = said
+            elif why:
+                notes.append("语音%d 没转成文字（%s）" % (i, why))
+        lines.append("（语音%d，%d秒）%s" % (i, dur, said or "（听不了内容）"))
+
+    pics = []
+    for i, img in enumerate(images, 1):
+        url = _data_url(img.get("path") or "")
+        if url:
+            pics.append(url)
+        else:
+            notes.append("图片%d 没能读出来" % i)
+
+    if not pics:
+        return "\n".join(lines).strip()
+
+    parts = [{"type": "text", "text": "\n".join(lines).strip() or "（我发了一张图）"}]
+    for url in pics:
+        parts.append({"type": "image_url", "image_url": {"url": url}})
+    return parts
+
+
+def wx_chat(payload, meta=None):
+    """微信来的一批消息 → 回一段文本。由 wechat.Manager 的工作线程调用
+
+    payload: {"text": "...", "images": [{path,name,...}], "voices": [{path,duration,text}]}
+    （兼容老写法：直接传字符串）
+    """
+    if isinstance(payload, str):
+        payload = {"text": payload, "images": [], "voices": []}
+    text = (payload.get("text") or "").strip()
+    images = [x for x in (payload.get("images") or []) if x.get("path")]
+    voices = [x for x in (payload.get("voices") or []) if x.get("path")]
+
     cfg = storage.load_config()
     base = cfg.get("base") or ""
     key = cfg.get("key") or ""
@@ -608,30 +798,59 @@ def wx_chat(text):
         return "还没配 AI：打开网页 → 设置，把接口地址、Key、模型填上，我才能说话。"
 
     sys_prompt = _wx_sys_prompt(cfg)
+    if images:
+        sys_prompt += ("\n\n他这次发了图片。看图说话，别复述图里每样东西，"
+                       "挑他大概想说的那一点接话；看不清就直说看不清。")
+    sys_prompt += ("\n\n他发来语音时，下面是语音转出来的文字，按正常聊天回应就行；"
+                   "如果他问语音本身（比如说话的语气），说你只拿到了文字。")
     try:
-        ctx = storage.log_context(text)
+        ctx = storage.log_context(text or "图片")
         block = storage.log_context_block(ctx)
         if block:
             sys_prompt += "\n\n" + block
     except Exception:
         pass
 
+    notes = []
+    content = _wx_user_content(text, images, voices, cfg, notes)
     history = _wx_history()
-    history.append({"role": "user", "content": text})
+    history.append({"role": "user", "content": content})
     messages = [{"role": "system", "content": sys_prompt}] + history[-12:]
 
-    content, err = call_chat(base, key, model, messages, 0.6, 180)
+    reply, err = call_chat(base, key, model, messages, 0.6, 240)
+    if err and isinstance(content, list):
+        # 模型不吃图片（很多纯文本模型会直接 400）：退回纯文字再试一次，别让整条消息丢掉
+        notes.append("图没看到，当前模型不支持图片输入")
+        plain = _wx_user_content(text, [], voices, cfg, [])
+        if not (isinstance(plain, str) and plain):
+            plain = text or "（我发了一张图）"
+        history[-1] = {"role": "user", "content": plain}
+        messages = [{"role": "system", "content": sys_prompt}] + history[-12:]
+        reply, err = call_chat(base, key, model, messages, 0.6, 240)
     if err:
         return "刚才没答上来：" + err
 
-    history.append({"role": "assistant", "content": content})
+    # 历史里只留文字骨架，别把 6MB 的 base64 反复存进对话记录
+    hist_line = text
+    if images:
+        hist_line = (hist_line + "\n" if hist_line else "") + "[发了%d张图]" % len(images)
+    for v in voices:
+        hist_line = (hist_line + "\n" if hist_line else "") + "[语音%d秒]%s" % (
+            int(v.get("duration") or 0), v.get("text") or "")
+    history[-1] = {"role": "user", "content": hist_line.strip() or "（图片）"}
+    history.append({"role": "assistant", "content": reply})
     _wx_save_history(history)
     # 微信里说的话也要变成记忆落叶，不然只有网页那半边在记
     try:
         _wx_maybe_remember(history, base, key, model)
     except Exception:
         pass
-    return content
+    if notes:
+        print("[微信] %s" % "；".join(notes), flush=True)
+        # 图没看到、语音没转出来的时候，别让回复假装什么都收到了
+        tail = "；".join(n[:40] for n in notes)
+        reply = (reply or "").rstrip() + "\n（这次没全收到：%s）" % tail
+    return reply
 
 
 def wx_proactive():
@@ -682,7 +901,7 @@ def wx_proactive():
 
 STA = Path(__file__).resolve().parent / "static"
 wechat.AVATAR_PATH = str(STA / "avatar-ai.jpg")     # 绑定时发到微信的那张头像
-WX = wechat.Manager(storage.DATA, on_message=lambda t, m: wx_chat(t))
+WX = wechat.Manager(storage.DATA, on_message=lambda p, m: wx_chat(p, m))
 WX.on_proactive = wx_proactive
 
 
@@ -1061,6 +1280,47 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(data)
         elif p == "/api/wechat":
             self._json({"ok": True, **WX.status()})
+        elif p == "/api/wechat/day":
+            # 某一天的微信对话：文字、图片、语音都在，网页里能翻
+            qs = parse_qs(urlparse(self.path).query)
+            d = (qs.get("date") or [""])[0].strip() or time.strftime("%Y-%m-%d")
+            items = []
+            for m in WX.day_msgs(d):
+                one = {"t": m.get("t") or 0, "role": m.get("role") or "",
+                       "text": m.get("text") or "", "kind": m.get("kind") or "text",
+                       "images": [], "voices": []}
+                md = m.get("media") or {}
+                if one["kind"] == "image" and md.get("name"):
+                    one["images"].append({"url": _wx_media_url(md),
+                                          "name": md.get("name") or ""})
+                elif one["kind"] == "voice" and md.get("name"):
+                    one["voices"].append({"url": _wx_media_url(md),
+                                          "name": md.get("name") or "",
+                                          "ext": md.get("ext") or "",
+                                          "duration": int(md.get("duration") or 0),
+                                          "text": md.get("text") or ""})
+                items.append(one)
+            self._json({"ok": True, "date": d, "items": items,
+                        "days": WX.inbox_days()})
+        elif p == "/api/wechat/media":
+            qs = parse_qs(urlparse(self.path).query)
+            d = (qs.get("d") or [""])[0]
+            f = Path((qs.get("f") or [""])[0]).name
+            if not (d and f):
+                self._json({"error": "缺参数"}, 400)
+                return
+            fp = (WX_MEDIA_DIR / d / f)
+            try:
+                fp.relative_to(WX_MEDIA_DIR)
+            except ValueError:
+                self._json({"error": "not found"}, 404)
+                return
+            if fp.suffix.lower() not in (".jpg", ".jpeg", ".png", ".gif", ".webp",
+                                          ".silk", ".amr", ".mp3", ".wav", ".m4a",
+                                          ".ogg", ".flac", ".bin"):
+                self._json({"error": "not found"}, 404)
+                return
+            self._file(fp)
         elif p == "/api/wechat/log":
             qs = parse_qs(urlparse(self.path).query)
             n = int((qs.get("n") or ["60"])[0] or 60)
@@ -1271,15 +1531,21 @@ class Handler(BaseHTTPRequestHandler):
             if k in raw:
                 v = raw[k]
                 cfg[k] = "" if v is None else str(v)
+        # 模型名这种粘贴进来的字符串，前后空格一律削掉
+        for k in ("base", "model", "wx_asr_base", "wx_asr_key", "wx_asr_model"):
+            if k in raw:
+                cfg[k] = (cfg.get(k) or "").strip()
         # 提炼时间只收整数，越界的直接压回范围，别让一串乱数字存进来
-        for k, hi, dflt in (("wx_digest_hour", 23, 22), ("wx_digest_min", 59, 0)):
+        for k, hi, dflt in (("wx_digest_hour", 23, 22), ("wx_digest_min", 59, 0),
+                            ("wx_debounce", 30, 4)):
             if k in raw:
                 cfg[k] = str(_int_in_range(cfg.get(k), 0, hi, dflt))
         storage.save_config(cfg)
         try:      # 主动消息的开关/间隔改完立刻生效，不用重启
             WX.configure({"enabled": _truthy(cfg.get("wx_proactive")),
                           "min": cfg.get("wx_gap_min") or 2,
-                          "max": cfg.get("wx_gap_max") or 6})
+                          "max": cfg.get("wx_gap_max") or 6,
+                          "debounce": cfg.get("wx_debounce") or 4})
         except Exception:
             pass
         self._json({"ok": True, "settings": cfg})
