@@ -42,7 +42,7 @@ import importers
 import wechat
 import qrlib
 
-APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.5").strip()
+APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.6").strip()
 APP_BUILD = (os.environ.get("UGNOTE_BUILD") or "").strip()
 
 ROOT = Path(__file__).parent

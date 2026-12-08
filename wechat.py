@@ -49,6 +49,7 @@ MEDIA_IMAGE = 1      # getuploadurl 的 media_type
 MEDIA_VOICE = 2      # getuploadurl 的 media_type（语音）
 
 DEBOUNCE_DEFAULT = 4.0     # 连发几条时，等这么多秒没有新消息再一起回
+DEBOUNCE_MAX_WAIT = 20.0   # 窗口到了但媒体还在下载，最多再等这么久，别硬拆成两拨回
 MAX_MEDIA_BYTES = 20 * 1024 * 1024   # 单个媒体最大 20MB，超过就只记一笔不落盘
 
 # 第一次绑定之后，让用户在微信里帮他改个名字和头像
@@ -387,7 +388,7 @@ class Manager:
         self.inbox_dir = self.dir / "wx_days"     # 按天存的完整对话，提炼日记时用
         self.media_dir = self.dir / "wx_media"    # 微信里发来的图片/语音，按天存
         self.debounce = DEBOUNCE_DEFAULT          # 连发几条时，等这么久没新的再一起回
-        self._pending = []                        # 防抖缓冲：[{rec, frm, ctx}]
+        self._pending = []                        # 防抖缓冲：占位槽，媒体下完才填内容
         self._pending_lock = threading.Lock()
         self._pending_timer = None
         self.on_message = on_message
@@ -640,43 +641,49 @@ class Manager:
 
         parts = parse_items(msg)
         text = parts["text"]
-        images, voices = [], []
-        for i, rec in enumerate(parts["images"][:6]):
-            images.append(self._save_media(rec, mid, "img%d" % i, "image"))
-        for i, rec in enumerate(parts["voices"][:4]):
-            it = self._save_media(rec, mid, "voice%d" % i, "voice")
-            it["duration"] = int(rec.get("duration") or it.get("duration") or 0)
-            if not it.get("text") and rec.get("text"):
-                it["text"] = rec["text"]        # 微信自带的转写，有就白用
-            voices.append(it)
+        imgsrc, vsrc = parts["images"][:6], parts["voices"][:4]
 
         ctx = msg.get("context_token") or ""
         if ctx:                     # 主动发消息（测试按钮）要用最近一次的会话上下文
             self.state["ctx"] = ctx
             self._save_json(self.state_file, self.state)
 
-        if not (text or images or voices):
+        if not (text or imgsrc or vsrc):
             self._log("in", action="skip", reason="没内容（表情/系统消息）", frm=frm)
             return
 
-        preview = text or ("[图片×%d]" % len(images) if images else "")
-        if not preview and voices:
-            preview = "[语音×%d]" % len(voices)
+        preview = text or ("[图片×%d]" % len(imgsrc) if imgsrc else "")
+        if not preview and vsrc:
+            preview = "[语音×%d]" % len(vsrc)
         self._log("in", action="queue", frm=frm, text=preview[:300], mid=str(mid or ""),
-                  images=len(images), voices=len(voices),
+                  images=len(imgsrc), voices=len(vsrc),
                   ctx=(ctx[:16] + "…") if ctx else "")
 
-        # 逐条记进当天记录：图和语音各记各的，提炼日记时才知道那天发过什么
-        if text:
-            self._inbox_add("user", text)
-        for it in images:
-            self._inbox_add("user", "[图片] " + (it.get("name") or "（没存下来）"),
-                            kind="image", media=it)
-        for it in voices:
-            self._inbox_add("user", "[语音 %d″] %s" % (it.get("duration") or 0, it.get("text") or ""),
-                            kind="voice", media=it)
-
-        self._push({"text": text, "images": images, "voices": voices}, frm, ctx)
+        # 先把这段消息占进防抖缓冲、窗口马上开始数，再去下载图片语音。
+        # 不然图大一点、CDN 慢一点，下载就把这 4 秒吃光了，文字先被答掉。
+        slot = self._push_slot(frm, ctx)
+        try:
+            # 逐条记进当天记录：图和语音各记各的，提炼日记时才知道那天发过什么
+            if text:
+                slot["rec"]["text"] = text
+                self._inbox_add("user", text)
+            for i, rec in enumerate(imgsrc):
+                it = self._save_media(rec, mid, "img%d" % i, "image")
+                slot["rec"]["images"].append(it)
+                self._inbox_add("user", "[图片] " + (it.get("name") or "（没存下来）"),
+                                kind="image", media=it)
+            for i, rec in enumerate(vsrc):
+                it = self._save_media(rec, mid, "voice%d" % i, "voice")
+                it["duration"] = int(rec.get("duration") or it.get("duration") or 0)
+                if not it.get("text") and rec.get("text"):
+                    it["text"] = rec["text"]    # 微信自带的转写，有就白用
+                slot["rec"]["voices"].append(it)
+                self._inbox_add("user", "[语音 %d″] %s" % (it.get("duration") or 0, it.get("text") or ""),
+                                kind="voice", media=it)
+        finally:
+            slot["ready"].set()
+        if slot.get("immediate"):        # 没开防抖：下完就直接交给工作线程
+            self._q.put((frm, ctx, slot["rec"]))
 
     # ---- 入站媒体落盘：解密后的原文件直接写到 wx_media/<日期>/
     def _save_media(self, rec, mid, tag, kind):
@@ -701,26 +708,52 @@ class Manager:
         return out
 
     # ---- 防抖：连发好几条时先攒着，吵完再一次性回，而不是一句一句蹦
-    def _push(self, rec, frm, ctx):
-        if self.debounce <= 0:
-            self._q.put((frm, ctx, rec))
-            return
+    def _push_slot(self, frm, ctx):
+        """给这条消息开个占位槽，窗口从「收到」这一刻就开始数"""
+        slot = {"rec": {"text": "", "images": [], "voices": []},
+                "frm": frm, "ctx": ctx, "ready": threading.Event(),
+                "immediate": self.debounce <= 0}
+        if slot["immediate"]:
+            slot["ready"].set()
+            return slot
         with self._pending_lock:
-            self._pending.append({"rec": rec, "frm": frm, "ctx": ctx})
+            self._pending.append(slot)
             if self._pending_timer:
                 self._pending_timer.cancel()          # 又来一条，窗口重新开始数
             t = threading.Timer(self.debounce, self._flush)
             t.daemon = True
             self._pending_timer = t
             t.start()
+        return slot
 
     def _flush(self):
+        # 窗口到了，但这一批里可能还有图没下完；先等它下完，别把图和文字拆成两拨回
         with self._pending_lock:
             batch = self._pending
             self._pending = []
             self._pending_timer = None
         if not batch:
             return
+        deadline = time.time() + DEBOUNCE_MAX_WAIT
+        while True:
+            for s in batch:
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                s["ready"].wait(left)
+            # 等的这几秒里要是又来了新消息，一并算进这一轮
+            with self._pending_lock:
+                more = self._pending
+                self._pending = []
+                if self._pending_timer:
+                    self._pending_timer.cancel()
+                    self._pending_timer = None
+            if not more:
+                break
+            batch.extend(more)
+            if time.time() >= deadline:
+                break
+
         text = "\n".join((b["rec"].get("text") or "") for b in batch).strip("\n")
         images = [x for b in batch for x in (b["rec"].get("images") or [])]
         voices = [x for b in batch for x in (b["rec"].get("voices") or [])]
