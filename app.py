@@ -42,7 +42,7 @@ import importers
 import wechat
 import qrlib
 
-APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.8").strip()
+APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.9").strip()
 APP_BUILD = (os.environ.get("UGNOTE_BUILD") or "").strip()
 
 ROOT = Path(__file__).parent
@@ -917,7 +917,9 @@ WX_DIGEST_PROMPT = """把用户今天在微信里聊天的内容，整理成一�
 3. 按事情分段，二到四段；不要逐句复述、不要流水账、不要写成对话体。
 4. 口语照原样留着，别改成书面腔；不确定的时间别写死。
 5. 直接给正文 markdown：不要标题行（标题系统另加），不要解释你在做什么。
-6. 他发过图片的话，把图里看得出来的东西自然写进日记（吃了啥、天气怎么样、去了哪儿），别写成「发了一张图」。"""
+6. 他发过图片的话，把图里看得出来的东西自然写进日记里（吃了啥、天气怎么样、去了哪儿）。
+   图片按顺序编号成「图1」「图2」一起给你。讲到哪张图，就在那句话之后单独一行写占位符
+   `[[图1]]`，系统会把它换成那张图片，图文就能挨在一起。别写成「发了一张图」。"""
 
 
 _DIGEST_LOCK = threading.Lock()      # 提炼一次只跑一个，别让定时和手点撞成两篇
@@ -1023,21 +1025,36 @@ def _wx_digest_do(date, force):
         if not res:
             res = storage.save_log(title, content, tags=["微信"], event_date=d)
         lid = (res or {}).get("id") or title
-        # 那天发过的图也贴进日记底下：模型看不了图的接口，至少日记里还留着照片
-        shots = []
-        for u in pics:
-            try:
-                rel, _ = storage.save_log_image(lid, u)
-            except Exception:
-                rel = None
-            if rel:
-                shots.append("![](%s)" % rel)
-        if shots:
-            content = content.rstrip() + "\n\n" + "\n".join(shots) + "\n"
-            try:
-                storage.update_log(lid, markdown=content)
-            except Exception:
-                pass
+        # 图跟着讲它的那段话走：模型写了 [[图1]] 就把图换到那儿，没写就退到末尾
+        if pics:
+            body = content
+            placed = 0
+            for i, u in enumerate(pics, 1):
+                try:
+                    rel, _ = storage.save_log_image(lid, u)
+                except Exception:
+                    rel = None
+                if not rel:
+                    continue
+                placed += 1
+                hit = False
+                for pat in (r"\[\[\s*图\s*%d\s*\]\]" % i,
+                            r"【\s*图\s*%d\s*】" % i,
+                            r"\[\s*图\s*%d\s*\]" % i,
+                            r"\{\{\s*图\s*%d\s*\}\}" % i):
+                    if re.search(pat, body):
+                        hit = True
+                        body = re.sub(pat, "\n\n![](%s)\n\n" % rel, body)
+                if not hit:
+                    body = body.rstrip() + "\n\n" + "![](%s)" % rel
+            # 模型漏改或写错的占位符别留在正文里
+            body = re.sub(r"[\[【{]\s*\[?\s*图\s*\d+\s*[\]】}]\s*\]?", "", body)
+            body = re.sub(r"\n{3,}", "\n\n", body).strip() + "\n"
+            if placed:
+                try:
+                    storage.update_log(lid, markdown=body)
+                except Exception:
+                    pass
         st[d] = {"at": int(time.time()), "log": lid, "n": len(users)}
         _digest_save(st)
         out.append({"date": d, "ok": True, "title": title, "id": lid, "n": len(users),
