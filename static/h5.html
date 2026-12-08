@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-title" content="树洞日志">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="manifest" href="/static/manifest.webmanifest">
-<link rel="stylesheet" href="/static/style.css?v=68">
+<link rel="stylesheet" href="/static/style.css?v=82">
 </head>
 <body class="as-h5">
 <div class="auth-mask" id="authMask" hidden>
@@ -84,7 +84,7 @@
               <button class="big" data-open="modalDraft">✎ AI 总结成日记</button>
               <button class="ghost" id="btnMemNow" disabled>整理记忆</button>
               <button class="ghost" id="btnClear">清空</button>
-              <span class="hint" style="margin:0">聊够了就总结，草稿能逐篇改 · <span id="sumMeta">还没有总结</span></span>
+              <span class="hint tool-tip" style="margin:0">聊够了就总结，草稿能逐篇改 · <span id="sumMeta">还没有总结</span></span>
               <span class="hint" id="turnInfo" style="margin:0"></span>
             </div>
           </div>
@@ -134,7 +134,7 @@
             <span class="meta" id="todoPageInfo"></span>
             <button class="ghost tiny" id="todoNext">下一页</button>
           </div>
-          <div class="hint">点一行文字就能就地改；改完回车保存、Esc 取消。</div>
+          <div class="hint" id="todoTip">点一行文字就能就地改；改完回车保存、Esc 取消。</div>
         </div>
       </section>
 
@@ -256,10 +256,12 @@
             </div>
           </div>
           <div class="card">
+            <div class="log-close-row"><button class="ghost tiny" id="logClose">← 返回列表</button></div>
             <div class="log-toc" id="logToc"></div>
             <div class="log-body" id="logBody"></div>
             <div class="log-edit" id="logEditBox" hidden>
               <div class="log-edit-top">
+                <button class="log-back" id="logClose2" title="返回列表">←</button>
                 <input id="logEditDate" type="date" title="这件事发生在哪天">
                 <input id="logEditTitle" placeholder="标题（文件名同步）" autocomplete="off">
               </div>
@@ -423,6 +425,7 @@
                   <div class="kv">
                     <span>机器人</span><b id="wxBotId"></b>
                     <span>绑定于</span><b id="wxBoundAt"></b>
+                    <span>状态</span><b id="wxState">—</b>
                   </div>
                   <div class="tool-row" style="margin-top:10px">
                     <button class="primary" id="btnWxProbe">发一条测试消息</button>
@@ -474,16 +477,17 @@
                 <div class="hint">配额有限，别设太密。</div>
 
                 <div class="sepline"></div>
-                <div class="set-cols">
-                  <div>
-                    <label>每天几点把微信记录提炼成日记</label>
-                    <input id="wx_digest_hour" type="number" min="0" max="23" step="1" value="22">
-                  </div>
-                  <div class="col-end">
-                    <button class="wide" id="btnWxDigest">立即提炼一次</button>
+                <div class="digest-time">
+                  <label>每天几点把微信记录提炼成日记（时 : 分）</label>
+                  <div class="time-row">
+                    <input id="wx_digest_hour" class="time-part" type="text" inputmode="numeric" maxlength="2" value="22" placeholder="22">
+                    <span class="colon">:</span>
+                    <input id="wx_digest_min" class="time-part" type="text" inputmode="numeric" maxlength="2" value="0" placeholder="0">
+                    <span class="time-tip">到点自动提炼一次（时 0–23，分 0–59）</span>
                   </div>
                 </div>
-                <div class="hint">一天只写一篇：这天提炼过就跳过，不会重复生成；当天聊不满 3 句就先攒着。主动消息触发时也会顺手提炼。</div>
+                <button class="wide" id="btnWxDigest">立即提炼一次</button>
+                <div class="hint">一天只写一篇：这天写过了就跳过，不会重复生成；当天聊不满 3 句就先攒着，聊够了到点后一分钟内自己会写。想测就把时间改到下一分钟，也可以点上面立刻跑一次。</div>
                 <div class="msgbar" id="bar9"></div>
               </div>
             </div>
@@ -690,14 +694,17 @@
     </div>
   </div>
 </div>
-<script src="/static/core.js?v=18"></script>
-<script src="/static/chat.js"></script>
-<script src="/static/memory.js?v=9"></script>
-<script src="/static/logs.js?v=19"></script>
-<script src="/static/suggest.js"></script>
+<script src="/static/core.js?v=21"></script>
+<script src="/static/chat.js?v=21"></script>
+<script src="/static/memory.js?v=11"></script>
+<script src="/static/logs.js?v=22"></script>
+<script src="/static/suggest.js?v=22"></script>
 <script src="/static/export.js?v=19"></script>
-<script src="/static/wx.js"></script>
+<script src="/static/wx.js?v=4"></script>
 <script src="/static/tour.js?v=18"></script>
 </body>
 </html>
+
+
+
 

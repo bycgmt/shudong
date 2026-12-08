@@ -119,28 +119,38 @@ async function refreshSuggestions(render) {
 }
 
 async function generateSuggestions() {
-  const base = $("base").value.trim();
-  const model = $("model").value.trim();
+  const baseEl = $("base"), keyEl = $("key"), modelEl = $("model");
+  const base = baseEl ? baseEl.value.trim() : "";
+  const model = modelEl ? modelEl.value.trim() : "";
   if (!base || !model) {
     showBar("bar6", "先在上面填 API 地址、密钥和模型名。", "warn");
     return;
   }
-  $("btnSug").disabled = true;
-  $("btnSug").textContent = "在想…";
+  const btn = $("btnSug");
+  btn.disabled = true;
+  btn.textContent = "在想…";
   hideBar("bar6");
+  // 光按钮变两个字太弱：列表里也占个位，让人知道真在跑（模型一般要十几秒）
+  const box = $("sugList");
+  const back = box ? box.innerHTML : "";
+  if (box) {
+    box.innerHTML = '<div class="mem-empty sug-loading">正在照着你最近的日志想几件具体的事，大概十几秒…</div>';
+  }
   try {
     const r = await api("/api/suggestions/generate", "POST", {
-      base, key: $("key").value.trim(), model,
+      base, key: keyEl ? keyEl.value.trim() : "", model,
     });
     if (!r.ok) throw new Error(r.error || "生成失败");
     ST.suggestions = r.items || [];
     renderSuggestions();
     if (!ST.suggestions.length) showBar("bar6", "这次没想出什么，再点一次试试。", "warn");
   } catch (e) {
+    // 失败了把原来那批还回去，别把已有建议弄丢
+    if (box && !(ST.suggestions || []).length) box.innerHTML = back;
     showBar("bar6", "生成失败：" + e.message, "err");
   } finally {
-    $("btnSug").disabled = false;
-    $("btnSug").textContent = "换一批";
+    btn.disabled = false;
+    btn.textContent = "换一批";
   }
 }
 
@@ -292,13 +302,34 @@ async function refreshTodos(render) {
   } catch (e) { /* 未登录时忽略 */ }
 }
 
+/* 待办卡底部那行提示兼差报错：加上了/没加上，就在眼皮底下说一声 */
+let _todoTipTimer = null;
+function tipTodo(msg, type) {
+  const el = $("todoTip");
+  if (!el) return;
+  if (el.dataset.orig === undefined) el.dataset.orig = el.textContent;
+  el.textContent = msg;
+  el.style.color = type === "err" ? "var(--err)" : type === "ok" ? "var(--brown-deep)" : "var(--ink-2)";
+  clearTimeout(_todoTipTimer);
+  _todoTipTimer = setTimeout(() => {
+    el.textContent = el.dataset.orig || "";
+    el.style.color = "";
+  }, 3200);
+}
+
 async function addTodo() {
-  const text = $("todoText").value.trim();
-  if (!text) return;
+  const el = $("todoText");
+  const text = el.value.trim();
+  if (!text) { tipTodo("写点什么再加。", "warn"); return; }
   const r = await api("/api/todos", "POST", { text });
-  if (!r.ok) { showBar("bar6", "添加失败", "err"); return; }
-  $("todoText").value = "";
+  if (!r.ok) {
+    tipTodo("没加上：" + (r.error || "接口没响应"), "err");
+    await refreshTodos(true);
+    return;
+  }
+  el.value = "";
   await refreshTodos(true);
+  tipTodo("加上了。点一下文字就能改。", "ok");
 }
 
 /* ---------------- 绑定 ---------------- */

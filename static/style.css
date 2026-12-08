@@ -192,6 +192,7 @@ button.big{padding:11px 18px;font-size:13.5px}
 
 .sumhead{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
 .sumhead h2{margin:0}
+.sumhead h2 .log-day{font-size:12.5px;font-weight:400;color:var(--ink-2);margin-left:8px;letter-spacing:0}
 .sumhead .meta{font-size:12.5px;color:var(--ink-2);margin-left:auto;white-space:nowrap}
 .sumhead .row{flex-wrap:nowrap;gap:6px}
 .sumhead button{white-space:nowrap;flex:none}
@@ -269,6 +270,7 @@ button.big{padding:11px 18px;font-size:13.5px}
 .todo-row.done .todo-check{color:var(--green);border-color:#C9DDCE;background:var(--green-soft)}
 .todo-text{flex:1;min-width:0;font-size:14px;line-height:1.55}
 .todo-row.done .todo-text{color:var(--ink-2);text-decoration:line-through}
+.todo-row.done .todo-shown{color:var(--ink-2);text-decoration:line-through;opacity:.72}
 .todo-note{font-size:11.5px;color:var(--ink-2);text-decoration:none;margin-top:2px}
 .todo-shown{cursor:text;border-radius:6px;padding:1px 3px;margin:-1px -3px;transition:background .15s}
 .todo-shown:hover{background:var(--amber-soft)}
@@ -283,6 +285,8 @@ button.big{padding:11px 18px;font-size:13.5px}
   flex:0 0 auto;width:15px;min-width:0;height:15px;padding:0;margin:0}
 .mem-bar select{width:104px;flex:none}
 .mem-bar button{flex:none}
+/* 筛选行铺满整宽，跟上面的搜索行对齐到同一条右边线；靠加宽下拉来平衡，而不是留一截空 */
+#tab-plan .mem-bar select,#tab-memory .mem-bar select{width:128px}
 
 /* ---------------- 日志库 ---------------- */
 /* 左边目录列跟着屏宽自适应：小屏窄一点，平板上撑开，不再死钉 320 */
@@ -420,6 +424,10 @@ body.log-editing .log-grid > .card:nth-child(2) > .sumhead{display:none}
   margin-top:8px;padding:10px 0 4px;border-top:1px solid var(--line-soft);
   position:sticky;bottom:0;background:var(--card);z-index:3}
 .log-manage-bar[hidden]{display:none}
+#logActions[hidden]{display:none !important}
+/* 窄屏弹层式的日志详情：给一个明确的返回入口，别只能靠浏览器后退 */
+.log-close-row{display:none}
+body.log-open .log-close-row{display:block;padding:4px 0 8px}
 .log-manage-bar button{white-space:nowrap;flex:0 0 auto}
 /* 工具条里那颗保存：小一号的实心棕按钮，靠右 */
 .tiny-save{flex:0 0 auto;margin:0 0 0 auto;padding:8px 18px;font-size:12.5px;
@@ -467,7 +475,7 @@ body:not(.as-h5) .log-edit-tools .tiny-save{padding:9px 22px;font-size:13px;bord
 /* ---------------- 记忆 ---------------- */
 .mem-card{padding-bottom:10px}
 .starfield{
-  position:relative;height:560px;border-radius:12px;overflow:hidden;
+  position:relative;height:380px;border-radius:12px;overflow:hidden;
   background:
     radial-gradient(circle at 30% 25%, rgba(232,169,78,.14), transparent 58%),
     radial-gradient(circle at 76% 72%, rgba(74,107,87,.16), transparent 58%),
@@ -568,8 +576,15 @@ body:not(.as-h5) .log-edit-tools .tiny-save{padding:9px 22px;font-size:13px;bord
 .mmeta{display:flex;flex-wrap:wrap;gap:4px;font-size:11.5px;color:var(--ink-2);margin-top:2px}
 .mmeta .tag{font-weight:500}
 .mmeta .weight{color:#B5824A}
-.mem-x{flex:none;padding:2px 7px;font-size:14px;color:var(--ink-2);background:transparent;border:0}
-.mem-x:hover{color:var(--err)}
+.mem-x{flex:none;padding:2px 7px;font-size:14px;color:var(--ink-2);background:transparent;border:0;opacity:.45;transition:opacity .15s}
+.mem-x:hover{color:var(--err);opacity:1}
+/* 一行里左边勾、中间字、右边 ×，中间空太宽显散：平时淡着，指到这一行才亮 */
+.todo-row:hover .mem-x,.mem-row:hover .mem-x{opacity:.9}
+/* 行本身亮一下，整行才像一个整体，不然 × 孤零零飘在最右边 */
+.todo-row,.mem-row{border-radius:8px}
+.todo-row:hover,.mem-row:hover{background:rgba(191,138,88,.055)}
+/* 手机没有 hover：留一个能看见也能点的浓度 */
+body.as-h5 .todo-row .mem-x,body.as-h5 .mem-row .mem-x{opacity:.6}
 .mem-lock{flex:none;padding:2px 5px;font-size:13px;opacity:.6;background:transparent;border:0;filter:grayscale(.35)}
 .mem-lock:hover{opacity:1;filter:none}
 .mem-lock.on{opacity:1;filter:none;color:var(--amber)}
@@ -658,7 +673,9 @@ body:not(.as-h5) .log-edit-tools .tiny-save{padding:9px 22px;font-size:13px;bord
 .qr-box img{width:100%;height:100%;object-fit:contain;cursor:zoom-in}
 .support-grid{display:grid;grid-template-columns:352px 1fr;gap:16px;align-items:stretch}
 @media (max-width:900px){.support-grid{grid-template-columns:1fr}}
-.donate{display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center}
+.donate{display:flex;flex-direction:column;align-items:flex-start;gap:12px;text-align:left}
+/* 二维码那块自己居中，文字跟标题一样靠左，别一个居左一个居中 */
+.donate .qr-pair{align-self:center}
 /* 支付宝 + 微信两张码并排 */
 .qr-pair{display:flex;gap:12px;flex-wrap:nowrap;justify-content:center}
 .qr-item{display:flex;flex-direction:column;align-items:center;gap:6px}
@@ -790,7 +807,7 @@ body:not(.as-h5) .log-edit-tools .tiny-save{padding:9px 22px;font-size:13px;bord
   .log-list-card{max-height:none}
   .log-body{max-height:none}
   .exp-list{max-height:none}
-  .starfield{height:390px}
+  .starfield{height:320px}
   /* 手机：输入框、分类、添加挤一行，省高度 */
   #tab-memory .mem-bar{gap:7px;margin:8px 0 10px;flex-wrap:nowrap}
   #tab-memory .mem-bar input{flex:1 1 0;width:0;min-width:0}
@@ -821,7 +838,7 @@ body:not(.as-h5) .log-edit-tools .tiny-save{padding:9px 22px;font-size:13px;bord
   .mem-bar select{flex:1 1 auto;width:auto}
 }
 @media (max-width:420px){
-  .starfield{height:360px}
+  .starfield{height:260px}
   .log-body h1{font-size:18px}
   .logo-row{padding:10px 12px}
 }
@@ -971,6 +988,8 @@ body:not(.as-h5) .cmp-plus{display:none}
 .tool-line{display:none;gap:8px;flex-wrap:wrap;align-items:center;padding:2px 0 0}
 .composer.open .tool-line{display:flex}
 .tool-line .hint{margin:0}
+/* 说明那行别跟按钮挤一排：按钮自己一行，说明独占下一行 */
+.tool-line .tool-tip{flex:0 0 100%;order:9;margin:2px 0 0;font-size:11.5px;opacity:.9}
 
 .setting-block{padding:20px;display:flex;flex-direction:column;gap:12px}
 .setting-block h3{margin:0;font-size:15px;font-weight:700;color:var(--brown-deep)}
@@ -1063,3 +1082,66 @@ body:not(.as-h5) .cmp-plus{display:none}
   .tour-desc{font-size:12.5px;line-height:1.8}
   .tour-hole{border-radius:12px}
 }
+
+/* 空态时那片星空不用占 380px 高，一句话吊在中间太空旷 */
+.starfield:has(.mem-empty){height:210px}
+body.as-h5 .starfield:has(.mem-empty){height:190px}
+
+/* 手机上勾选框和 × 看着不大，手指按下去容易空：视觉尺寸不动，热区往外撑一圈 */
+body.as-h5 .todo-check{position:relative}
+body.as-h5 .todo-check::after{content:"";position:absolute;inset:-9px}
+body.as-h5 .mem-x{position:relative;padding:7px 11px;margin:-6px -4px}
+body.as-h5 .mem-lock{padding:7px 9px;margin:-6px -4px}
+
+/* h5 日志编辑顶栏：返回 + 日期 + 标题挤一行，都不带框，底下一根细线收住 */
+body.as-h5 .log-grid > .card:nth-child(2) > .log-edit{padding:6px 12px 10px}
+body.as-h5 .log-edit-top{
+  display:flex;align-items:center;gap:8px;
+  padding:7px 0 8px;margin:0 0 10px;
+  border-bottom:1px solid var(--line-soft);
+}
+body.as-h5 .log-edit-top .log-back{
+  flex:none;border:0;background:transparent;padding:2px 4px;font-size:18px;line-height:1;
+  color:var(--ink-2);cursor:pointer;border-radius:8px;
+}
+body.as-h5 .log-edit-top .log-back:active{background:var(--amber-soft)}
+body.as-h5 .log-edit-top input[type=date]{
+  flex:0 0 110px;width:110px;border:0;background:transparent;padding:2px 0;
+  font-size:13px;color:var(--ink-2);
+}
+body.as-h5 .log-edit-top #logEditTitle{
+  flex:1 1 auto;width:auto;min-width:0;border:0;background:transparent;padding:2px 0;
+  font-size:15.5px;font-weight:600;color:var(--ink);
+}
+body.as-h5 .log-edit-top input:focus{outline:none}
+body.as-h5 .log-edit-top input[type=date]::-webkit-calendar-picker-indicator{opacity:.45}
+/* 阅读态那个「← 返回列表」也别带框 */
+body.as-h5 #logClose{border:0;background:transparent;color:var(--ink-2);padding:2px 4px;font-size:13px}
+/* 建议生成时的等待态：轻轻呼吸一下，让人知道在动 */
+.sug-loading{animation:sugPulse 1.2s ease-in-out infinite}
+@keyframes sugPulse{0%,100%{opacity:.5}50%{opacity:1}}
+body.as-h5 .log-grid > .card:nth-child(2) > .log-edit > .log-edit-tools{padding-bottom:2px}
+/* 编辑态顶栏已经有返回了，上面那行「← 返回列表」收起来 */
+body.log-editing .log-close-row{display:none}
+
+/* 桌面日志库：右侧详情卡跟着左侧目录一起拉高，避免两栏底边差一大截 */
+body:not(.as-h5):not(.log-editing) .log-grid{align-items:stretch}
+body:not(.as-h5):not(.log-editing) .log-grid > .card:nth-child(2){max-height:calc(100vh - 120px);min-height:300px}
+
+/* ---------------- 提炼时间那一行 ---------------- */
+/* 单独占一整行，从卡片左内边距起头，不再缩在右半栏里 */
+.digest-time{margin-top:2px}
+.digest-time label{margin:0 0 7px}
+.time-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.time-part{
+  width:72px;flex:0 0 72px;text-align:center;padding:8px 4px;
+  font-variant-numeric:tabular-nums;letter-spacing:.6px;
+}
+.colon{opacity:.6;font-weight:700}
+.time-tip{opacity:.55;font-size:12.5px}
+/* 「立即提炼一次」别撑满一栏，靠左跟输入框对齐 */
+.digest-btn{
+  width:auto;align-self:flex-start;margin-top:4px;padding:9px 20px;
+}
+/* 手机端这两个小格子小一点，留出提示文字的位置 */
+body.as-h5 .time-part{width:64px;flex:0 0 64px}

@@ -31,6 +31,7 @@ CONFIG_FILE = DATA / "config.json"
 # AI 接口配置：存在服务端，任何设备 / 浏览器打开都是同一份
 CONFIG_FIELDS = ("base", "key", "model", "mode", "density", "notebook", "section",
                  "wx_persona", "wx_proactive", "wx_gap_min", "wx_gap_max", "wx_digest_hour",
+                 "wx_digest_min",
                  "auto_sum", "autoSum", "useLogs", "tour", "auth_age")
 
 _lock = threading.RLock()
@@ -542,6 +543,13 @@ def update_log(lid, title=None, markdown=None, event_date=None):
                 body = rest.lstrip("\n")
 
         final_title = title or (cur or {}).get("title") or lid
+        # 标题掉了日期前缀会让文件名和 id 一起丢掉日期，索引和排序就乱了：补回来
+        old_title = (cur or {}).get("title") or ""
+        ev_pre = (event_date or "").strip() or (cur or {}).get("eventDate") or ""
+        if (re.match(r"^\d{4}-\d{2}-\d{2}", old_title)
+                and not re.match(r"^\d{4}-\d{2}-\d{2}", final_title)
+                and re.match(r"^\d{4}-\d{2}-\d{2}$", ev_pre)):
+            final_title = ev_pre + " " + final_title
         safe = "".join(c for c in final_title if c not in '\\/:*?"<>|\n\r\t').strip() or lid
 
         path = LOGS / (safe + ".md")

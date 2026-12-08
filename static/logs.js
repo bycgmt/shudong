@@ -339,7 +339,12 @@ async function openLog(id) {
   const item = (ST.logs || []).find((x) => x.id === id);
   ST.currentTitle = (item && item.title) || r.title || "";
   ST.currentDay = (item && item.day) || r.day || r.eventDate || "";
-  if ($("logTitle")) $("logTitle").textContent = cleanLogTitle(ST.currentTitle || id);
+  if ($("logTitle")) {
+    // 标题旁边带上日期：列表里有日期，进来看正文时也该知道这是哪天写的
+    const day = ST.currentDay ? ` <span class="log-day">${escapeHtml(ST.currentDay)}</span>` : "";
+    $("logTitle").innerHTML = escapeHtml(cleanLogTitle(ST.currentTitle || id)) + day;
+  }
+  if ($("logActions")) $("logActions").hidden = false;
 
   const html = mdToHtml(ST.currentContent);
   $("logBody").innerHTML = html;
@@ -683,6 +688,7 @@ async function deleteLog() {
   if ($("logToc")) $("logToc").innerHTML = "";
   if ($("logEditBox")) $("logEditBox").hidden = true;
   if ($("logTitle")) $("logTitle").textContent = "选择一篇日志";
+  if ($("logActions")) $("logActions").hidden = true;
   if (document.body.classList.contains("log-open")) closeLogSheet();
   if (hooks.export) hooks.export();
 }
@@ -909,6 +915,8 @@ function initLogs() {
   });
   $("logPrev").addEventListener("click", () => { logPage -= 1; renderLogList(); });
   $("logNext").addEventListener("click", () => { logPage += 1; renderLogList(); });
+  if ($("logClose")) $("logClose").addEventListener("click", () => closeLogSheet(false));
+  if ($("logClose2")) $("logClose2").addEventListener("click", () => closeLogSheet(false));
 
   hooks.logs = () => { refreshLogs(true); };
   refreshLogs(false);

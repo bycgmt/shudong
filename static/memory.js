@@ -146,7 +146,8 @@ function renderStars() {
     dot.style.fontSize = size + "px";
     dot.style.opacity = 0.78 + ratio * 0.22;
     dot.style.animationDelay = p.delay + "s";
-    dot.title = m.text;
+    // 叶子品种对应分类，鼠标停一下能看出这片是哪类
+    dot.title = (m.category || "其他") + " · " + m.text;
 
     const emo = document.createElement("img");
     emo.className = "leaf-img";
@@ -430,6 +431,7 @@ async function refreshMemories(render) {
     ST.memories = items;
     if (render !== false) { renderStars(); renderList(); }
   } catch (e) {
+    if (e && e.message === "需要登录") return;    // 登录框已经弹出来了，别再喊一嗓子
     showBar("bar2", "读取记忆失败：" + e.message, "err");
   }
 }

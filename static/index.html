@@ -9,7 +9,7 @@
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <meta name="theme-color" content="#F5EFE4">
 <link rel="manifest" href="/static/manifest.webmanifest">
-<link rel="stylesheet" href="/static/style.css?v=68">
+<link rel="stylesheet" href="/static/style.css?v=82">
 </head>
 <body>
 <div class="auth-mask" id="authMask" hidden>
@@ -65,7 +65,7 @@
 
     <div class="side-foot">
       <div class="side-stat"><span class="dot" id="dot"></span><span id="statusText">本地服务</span></div>
-      <div class="side-ver">版本 v1.3 · 单人本地版</div>
+      <div class="side-ver" id="sideVer">版本 v1.3 · 单人本地版</div>
     </div>
   </aside>
 
@@ -121,7 +121,7 @@
               <button class="big" data-open="modalDraft">✎ AI 总结成日记</button>
               <button class="ghost" id="btnMemNow" disabled>整理记忆</button>
               <button class="ghost" id="btnClear">清空</button>
-              <span class="hint" style="margin:0">聊够了就总结，草稿能逐篇改 · <span id="sumMeta">还没有总结</span></span>
+              <span class="hint tool-tip" style="margin:0">聊够了就总结，草稿能逐篇改 · <span id="sumMeta">还没有总结</span></span>
               <span class="hint" id="turnInfo" style="margin:0"></span>
             </div>
           </div>
@@ -171,7 +171,7 @@
             <span class="meta" id="todoPageInfo"></span>
             <button class="ghost tiny" id="todoNext">下一页</button>
           </div>
-          <div class="hint">点一行文字就能就地改；改完回车保存、Esc 取消。</div>
+          <div class="hint" id="todoTip">点一行文字就能就地改；改完回车保存、Esc 取消。</div>
         </div>
       </section>
 
@@ -295,11 +295,12 @@
           <div class="card">
             <div class="sumhead">
               <h2 id="logTitle">选择一篇日志</h2>
-              <div class="row" style="gap:6px;flex:0">
+              <div class="row" id="logActions" style="gap:6px;flex:0" hidden>
                 <button class="ghost tiny" id="logEdit">编辑</button>
                 <button class="ghost tiny" id="logDel">删除</button>
               </div>
             </div>
+            <div class="log-close-row"><button class="ghost tiny" id="logClose">← 返回列表</button></div>
             <div class="log-toc" id="logToc"></div>
             <div class="log-body" id="logBody"></div>
             <div class="log-edit" id="logEditBox" hidden>
@@ -364,18 +365,19 @@
               </div>
             </div>
 
-            <div class="card setting-block">
-              <h3>新手引导</h3>
-              <span class="hint">忘了哪颗按钮是干什么的，可以再走一遍，一步一步点下去就行。</span>
-              <div class="tool-row">
-                <button class="ghost" id="btnTour">走一遍新手引导</button>
+            <div class="set-cards">
+              <div class="card setting-block">
+                <h3>新手引导</h3>
+                <span class="hint">忘了哪颗按钮是干什么的，可以再走一遍，一步一步点下去就行。</span>
+                <div class="tool-row">
+                  <button class="ghost" id="btnTour">走一遍新手引导</button>
+                </div>
               </div>
-            </div>
-            <div class="card setting-block">
-              <h3>登录有效期</h3>
-              <span class="hint">输一次密码能管多久。新设备、新浏览器第一次进来还是要输；这里说的是之后多久不用管它。用着就一直续，超过这个时间没动过才重新要密码。</span>
-              <label>记住这台设备</label>
-              <select id="auth_age">
+              <div class="card setting-block">
+                <h3>登录有效期</h3>
+                <span class="hint">输一次密码能管多久。新设备、新浏览器第一次进来还是要输；这里说的是之后多久不用管它。用着就一直续，超过这个时间没动过才重新要密码。</span>
+                <label>记住这台设备</label>
+                <select id="auth_age" style="max-width:340px">
                 <option value="0">只这一次（关掉浏览器就要重输）</option>
                 <option value="1">1 天</option>
                 <option value="7">7 天</option>
@@ -383,6 +385,7 @@
                 <option value="90">90 天</option>
                 <option value="-1">一直记住（直到清浏览器数据）</option>
               </select>
+              </div>
             </div>
           </div>
 
@@ -468,6 +471,7 @@
                   <div class="kv">
                     <span>机器人</span><b id="wxBotId"></b>
                     <span>绑定于</span><b id="wxBoundAt"></b>
+                    <span>状态</span><b id="wxState">—</b>
                   </div>
                   <div class="tool-row" style="margin-top:10px">
                     <button class="primary" id="btnWxProbe">发一条测试消息</button>
@@ -489,46 +493,49 @@
                 <div class="msgbar" id="bar8"></div>
               </div>
 
-              <div class="card setting-block">
+              <div class="card setting-block span-2">
                 <h3>AI 人格 · 主动消息</h3>
-                <div>
-                  <label>微信里的人格设定（留空就用默认腔调）</label>
-                  <textarea id="wx_persona" rows="4" placeholder="例：你叫小金，说话温吞，口头禅是「嗯…」，嘴上别扭但会记得我提过的事。别用感叹号堆着热情。"></textarea>
-                  <div class="hint">这段只改它说话的味道和称呼，不改「短、口语、别堆格式」这些规则。</div>
+                <div class="set-cols">
+                  <div>
+                    <label>微信里的人格设定（留空就用默认腔调）</label>
+                    <textarea id="wx_persona" rows="8" placeholder="例：你叫小金，说话温吞，口头禅是「嗯…」，嘴上别扭但会记得我提过的事。别用感叹号堆着热情。"></textarea>
+                    <div class="hint">这段只改它说话的味道和称呼，不改「短、口语、别堆格式」这些规则。</div>
+                  </div>
+                  <div>
+                    <label class="switch-row" style="margin-top:0">
+                      <div>
+                        <div class="sr-t">隔一段时间主动找我聊一句</div>
+                        <div class="sr-d">到点在 8:00–23:00 随机挑个时刻，发一句挂在最近日志或记着的事上的话</div>
+                      </div>
+                      <span class="sw"><input type="checkbox" id="wx_proactive"><i></i></span>
+                    </label>
+
+                    <div class="set-cols">
+                      <div>
+                        <label>最短间隔（小时）</label>
+                        <input id="wx_gap_min" type="number" min="1" max="168" step="1" value="2">
+                      </div>
+                      <div>
+                        <label>最长间隔（小时）</label>
+                        <input id="wx_gap_max" type="number" min="1" max="168" step="1" value="6">
+                      </div>
+                    </div>
+                    <div class="hint">配额有限，别设太密。</div>
+                  </div>
                 </div>
 
                 <div class="sepline"></div>
-                <label class="switch-row">
-                  <div>
-                    <div class="sr-t">隔一段时间主动找我聊一句</div>
-                    <div class="sr-d">到点在 8:00–23:00 随机挑个时刻，发一句挂在最近日志或记着的事上的话</div>
-                  </div>
-                  <span class="sw"><input type="checkbox" id="wx_proactive"><i></i></span>
-                </label>
-
-                <div class="set-cols">
-                  <div>
-                    <label>最短间隔（小时）</label>
-                    <input id="wx_gap_min" type="number" min="1" max="168" step="1" value="2">
-                  </div>
-                  <div>
-                    <label>最长间隔（小时）</label>
-                    <input id="wx_gap_max" type="number" min="1" max="168" step="1" value="6">
+                <div class="digest-time">
+                  <label>每天几点把微信记录提炼成日记（时 : 分）</label>
+                  <div class="time-row">
+                    <input id="wx_digest_hour" class="time-part" type="text" inputmode="numeric" maxlength="2" value="22" placeholder="22">
+                    <span class="colon">:</span>
+                    <input id="wx_digest_min" class="time-part" type="text" inputmode="numeric" maxlength="2" value="0" placeholder="0">
+                    <span class="time-tip">到点自动提炼一次（时 0–23，分 0–59）</span>
                   </div>
                 </div>
-                <div class="hint">配额有限，别设太密。</div>
-
-                <div class="sepline"></div>
-                <div class="set-cols">
-                  <div>
-                    <label>每天几点把微信记录提炼成日记</label>
-                    <input id="wx_digest_hour" type="number" min="0" max="23" step="1" value="22">
-                  </div>
-                  <div class="col-end">
-                    <button class="wide" id="btnWxDigest">立即提炼一次</button>
-                  </div>
-                </div>
-                <div class="hint">一天只写一篇：这天提炼过就跳过，不会重复生成；当天聊不满 3 句就先攒着。主动消息触发时也会顺手提炼。</div>
+                <button class="digest-btn" id="btnWxDigest">立即提炼一次</button>
+                <div class="hint">一天只写一篇：这天写过了就跳过，不会重复生成；当天聊不满 3 句就先攒着，聊够了到点后一分钟内自己会写。想测就把时间改到下一分钟，也可以点上面立刻跑一次。</div>
                 <div class="msgbar" id="bar9"></div>
               </div>
             </div>
@@ -712,13 +719,16 @@
     </div>
   </div>
 </div>
-<script src="/static/core.js?v=18"></script>
-<script src="/static/chat.js"></script>
-<script src="/static/memory.js?v=9"></script>
-<script src="/static/logs.js?v=19"></script>
-<script src="/static/suggest.js"></script>
+<script src="/static/core.js?v=21"></script>
+<script src="/static/chat.js?v=21"></script>
+<script src="/static/memory.js?v=11"></script>
+<script src="/static/logs.js?v=22"></script>
+<script src="/static/suggest.js?v=22"></script>
 <script src="/static/export.js?v=19"></script>
-<script src="/static/wx.js"></script>
+<script src="/static/wx.js?v=4"></script>
 <script src="/static/tour.js?v=18"></script>
 </body>
 </html>
+
+
+

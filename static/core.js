@@ -21,7 +21,7 @@ const hooks = { chat: null, plan: null, memory: null, logs: null, export: null }
 
 /* ---------------- 设置持久化 ---------------- */
 const SFIELDS = ["base", "key", "model", "mode", "density", "notebook", "section",
-                 "wx_persona", "wx_gap_min", "wx_gap_max", "wx_digest_hour", "auth_age"];
+                 "wx_persona", "wx_gap_min", "wx_gap_max", "wx_digest_hour", "wx_digest_min", "auth_age"];
 const SBOOLS = ["useLogs", "wx_proactive", "autoSum"];   // 勾选框类的设置
 const SBOOL_DEFAULT = { useLogs: true, wx_proactive: false, autoSum: true };   // 自动整理默认开着
 let _saveTimer = null;
@@ -45,6 +45,7 @@ function applySettingsToUI() {
   if ($("wx_gap_min") && !$("wx_gap_min").value) $("wx_gap_min").value = "2";
   if ($("wx_gap_max") && !$("wx_gap_max").value) $("wx_gap_max").value = "6";
   if ($("wx_digest_hour") && !$("wx_digest_hour").value) $("wx_digest_hour").value = "22";
+  if ($("wx_digest_min") && !$("wx_digest_min").value) $("wx_digest_min").value = "0";
   if ($("auth_age") && !$("auth_age").value) $("auth_age").value = "30";
 }
 
@@ -98,6 +99,12 @@ function saveSettings(field) {
       if (t !== v) $(f).value = t;
       v = t;
     }
+    // 提炼时间这两格：不管从哪进来，存之前都压回合法范围
+    if (f === "wx_digest_hour" || f === "wx_digest_min") {
+      v = cleanTimePart(v, f === "wx_digest_hour" ? 23 : 59,
+                        f === "wx_digest_hour" ? 22 : 0);
+      if ($(f).value !== v) $(f).value = v;
+    }
     ST.settings[f] = v;
   });
   SBOOLS.forEach((f) => { if ($(f)) ST.settings[f] = $(f).checked; });
@@ -135,6 +142,30 @@ async function doLogin() {
   } finally {
     $("authBtn").disabled = false;
   }
+}
+
+/* 时间格子：只收两位数字，离开就算好范围，别让人真塞一串 999999 */
+function cleanTimePart(v, max, dflt) {
+  const digits = String(v === undefined || v === null ? "" : v).replace(/[^0-9]/g, "");
+  if (!digits) return String(dflt);
+  let n = parseInt(digits.slice(0, 2), 10);
+  if (isNaN(n)) n = dflt;
+  if (n > max) n = max;
+  return String(n);
+}
+
+function bindTimePart(id, max, dflt) {
+  const el = $(id);
+  if (!el) return;
+  el.addEventListener("input", () => {
+    // 一个个敲的时候只做清洗，不强行改数，免得打字被打断
+    const digits = el.value.replace(/[^0-9]/g, "").slice(0, 2);
+    if (digits !== el.value) el.value = digits;
+  });
+  el.addEventListener("blur", () => {
+    el.value = cleanTimePart(el.value, max, dflt);
+    saveSettings(id);
+  });
 }
 
 /* ---------------- 请求 ---------------- */
@@ -576,9 +607,20 @@ function initCore() {
     const el = $(f);
     if (el) el.addEventListener("change", () => saveSettings(f));
   });
+  bindTimePart("wx_digest_hour", 23, 22);
+  bindTimePart("wx_digest_min", 59, 0);
 
   fetch("/api/health").then((r) => {
-    if (r.ok) setStatus(true, "本地服务正常");
+    if (!r.ok) return;
+    setStatus(true, "本地服务正常");
+    return r.json().then((d) => {
+      // 版本号以服务端为准，别让界面死写一个 1.3 让人以为没更新
+      const v = $("sideVer");
+      if (v && d && d.version) {
+        v.textContent = "版本 v" + d.version + " · 单人本地版";
+        if (d.build) v.title = "构建 " + d.build;
+      }
+    });
   }).catch(() => setStatus(false, "服务未响应"));
 
   // 输入条：打字时「＋」变「发送」，点「＋」展开工具行

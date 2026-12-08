@@ -30,6 +30,22 @@
       $("wxBound").style.display = "";
       $("wxBotId").textContent = st.botId || "—";
       $("wxBoundAt").textContent = st.boundAt ? fmtTime(st.boundAt * 1000) : "—";
+      const stBadge = $("wxState");
+      if (stBadge) {
+        if (st.expired) {
+          stBadge.textContent = "会话已过期，要重新扫码";
+          stBadge.style.color = "#B4453C";
+          stBadge.style.fontWeight = "700";
+        } else if (st.error) {
+          stBadge.textContent = st.error;
+          stBadge.style.color = "#B4453C";
+          stBadge.style.fontWeight = "700";
+        } else {
+          stBadge.textContent = "正常";
+          stBadge.style.color = "";
+          stBadge.style.fontWeight = "";
+        }
+      }
       if (st.expired) {
         showBar("bar8", "微信会话过期了，点「解绑」再扫一次就好", "warn");
       } else if (st.error) {
@@ -105,6 +121,13 @@
   function init() {
     if (!$("btnWxQr")) return;
     refresh();
+    window.ugnoteWxRefresh = refresh;
+    // 每次进「设置」都重拉一次状态：会话过期这种事不该等点了按钮才知道
+    document.querySelectorAll(".tab").forEach(function (t) {
+      t.addEventListener("click", function () {
+        if (t.dataset.tab === "export") refresh();
+      });
+    });
 
     $("btnWxQr").addEventListener("click", function () {
       showBar("bar8", "正在取二维码…");
@@ -169,34 +192,48 @@
     }
 
     if ($("btnWxDigest")) {
+      var wxDigestForce = false;
       $("btnWxDigest").addEventListener("click", function () {
         $("btnWxDigest").disabled = true;
-        showBar("bar9", "正在提炼微信记录…", "warn");
+        showBar("bar9", wxDigestForce ? "正在重做今天那篇微信日记…" : "正在提炼微信记录…", "warn");
+        var payload = "{}";
+        if (wxDigestForce) {
+          var t = new Date();
+          var ymd = t.getFullYear() + "-" + ("0" + (t.getMonth() + 1)).slice(-2) + "-" + ("0" + t.getDate()).slice(-2);
+          payload = JSON.stringify({ date: ymd, force: true });
+        }
         api("/api/wechat/digest", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: "{}"
+          body: payload
         }).then(function (r) {
           if (!r || !r.ok) {
             showBar("bar9", "没提炼成：" + ((r && r.error) || "未知原因"), "err");
             return;
           }
           const rs = r.results || [];
-          if (!rs.length) {
-            showBar("bar9", r.note || "没有要提炼的日子", "warn");
-            return;
-          }
           const ok = rs.filter(function (x) { return x.ok; });
           const sk = rs.filter(function (x) { return x.skip || x.error; });
-          let msg = "";
-          if (ok.length) msg = "写好了：" + ok.map(function (x) { return x.title; }).join("、") + "，去日志库看";
-          if (sk.length) {
-            msg += (msg ? "；" : "") + sk.map(function (x) {
-              return x.date + " " + (x.skip || x.error);
-            }).join("；");
+          if (!ok.length) {
+            if (!rs.length) {
+              showBar("bar9", "今天微信里还没有能提炼的记录，先攒着；聊够了到点会自己写。", "warn");
+              return;
+            }
+            const why = sk.map(function (x) { return x.date + " " + (x.skip || x.error); }).join("；");
+            const repeatable = sk.some(function (x) {
+              return String(x.skip || "").indexOf("已经提炼") >= 0;
+            });
+            if (repeatable && !wxDigestForce) {
+              wxDigestForce = true;
+              showBar("bar9", why + "　再点一次会覆盖重做今天那篇。", "warn");
+            } else {
+              showBar("bar9", why, "warn");
+            }
+            return;
           }
-          showBar("bar9", msg, ok.length ? "ok" : "warn");
-          if (ok.length && typeof refreshLogs === "function") {
+          wxDigestForce = false;
+          showBar("bar9", "写好了：" + ok.map(function (x) { return x.title; }).join("、") + "，去日志库看", "ok");
+          if (typeof refreshLogs === "function") {
             try { refreshLogs(false); } catch (e) {}
           }
         }).catch(function (e) {

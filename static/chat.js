@@ -296,6 +296,7 @@ async function startInterview() {
     typing.removeRow();
     ST.messages.push({ role: "assistant", content: reply });
     addMsg("assistant", reply);
+    convAppend("assistant", reply);
     setStatus(true, "已连接");
     syncSendBtn();
     $("btnSum").disabled = false;
@@ -364,6 +365,7 @@ async function sendMessage() {
   ST.messages.push({ role: "user", content: toApiContent(text, imgs), text, images: imgs });
   ST.turns += 1;
   $("turnInfo").textContent = "已进行 " + ST.turns + " 轮";
+  convAppend("user", text);
 
   // 他说"都帮我记下来吧/总结吧"——不问 AI，也不让他去找按钮，直接整理入库
   if (wantsSumNow(text)) {
@@ -389,6 +391,7 @@ async function sendMessage() {
     typing.removeRow();
     ST.messages.push({ role: "assistant", content: reply });
     addMsg("assistant", reply);
+    convAppend("assistant", reply);
     const refs = ST.lastLogRefs || [];
     if (refs.length) {
       const names = refs.map((r) => String(r.day || "").slice(5) + " " +
@@ -458,8 +461,13 @@ function renderDrafts() {
   const box = $("drafts");
   if (!box) return;
   box.innerHTML = "";
-  if ($("draftEmpty")) $("draftEmpty").style.display = drafts.length ? "none" : "";
-  if (!drafts.length) return;
+  const has = drafts.length > 0;
+  if ($("draftEmpty")) $("draftEmpty").style.display = has ? "none" : "";
+  // 已经有草稿时，「让 AI 总结」和「重新总结」是同一件事，留一个就够，免得误点重算把改过的字冲掉
+  if ($("btnSum")) $("btnSum").hidden = has;
+  if ($("btnRe")) $("btnRe").hidden = !has;
+  if ($("btnSaveLog")) $("btnSaveLog").hidden = !has;
+  if (!has) return;
 
   drafts.forEach((d, i) => {
     const dup = dupOf(i);
@@ -671,6 +679,45 @@ function showCfgGate() {
   msgs.appendChild(wrap);
 }
 
+/* ---------------- 访谈原文：刷新、切手机回来都能接上 ---------------- */
+function convAppend(role, text) {
+  const t = (text || "").trim();
+  if (!t) return;
+  api("/api/conv", "POST", { role: role, text: t }).catch(function () {});
+}
+
+async function restoreConv() {
+  if (ST.started) return false;
+  ST.restoring = true;
+  try {
+    const r = await api("/api/conv", "GET");
+    const items = (r && r.items) || [];
+    if (!items.length) return false;
+    clearChat();
+    ST.messages = [{ role: "system", content: systemPrompt() }];
+    items.forEach((m) => {
+      const role = m.role === "user" ? "user" : "assistant";
+      ST.messages.push({ role: role, content: m.text });
+      addMsg(role, m.text);
+      if (role === "user") ST.turns += 1;
+    });
+    ST.started = true;
+    lastSumTurns = ST.turns;
+    $("btnSum").disabled = false;
+    $("btnMemNow").disabled = false;
+    $("turnInfo").textContent = ST.turns ? "已进行 " + ST.turns + " 轮" : "";
+    hideBar("bar1");
+    syncSendBtn();
+    setStatus(true, "已连接");
+    stickBottom();
+    return true;
+  } catch (e) {
+    return false;
+  } finally {
+    ST.restoring = false;
+  }
+}
+
 /* ---------------- 绑定 ---------------- */
 function initChat() {
   renderDrafts();
@@ -679,7 +726,7 @@ function initChat() {
   // 没有「开始访谈」按钮了：只要能连上，进来就自动开场
   let autoTried = false;
   const autoStart = () => {
-    if (autoTried || ST.started) return;
+    if (autoTried || ST.started || ST.restoring) return;
     const base = ($("base").value || "").trim();
     const model = ($("model").value || "").trim();
     const key = ($("key").value || "").trim();
@@ -700,6 +747,9 @@ function initChat() {
     }
     if (ticks > 40) clearInterval(autoTimer);
   }, 300);
+
+  // 今天已经聊过：先把原文铺回来，不再重新开场
+  restoreConv().then((back) => { if (!back) autoStart(); });
 
   // 设置改了就重开一轮，别拿旧配置接着聊（只认影响访谈的那几项）
   const RESTART_ON = ["base", "key", "model", "mode", "density", "useLogs", ""];
@@ -805,6 +855,7 @@ function initChat() {
 
   $("btnClear").addEventListener("click", () => {
     if (ST.messages.length && !confirm("清空当前对话？日志库里已存的不会删。")) return;
+    api("/api/conv", "DELETE").catch(function () {});
     clearChat();
     setTimeout(() => { if (!ST.started) startInterview(); }, 60);
   });

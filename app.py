@@ -40,6 +40,9 @@ import importers
 import wechat
 import qrlib
 
+APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.3").strip()
+APP_BUILD = (os.environ.get("UGNOTE_BUILD") or "").strip()
+
 ROOT = Path(__file__).parent
 STATIC = ROOT / "static"
 OUTPUT = Path(os.environ.get("UGNOTE_OUTPUT_DIR") or (ROOT / "输出"))
@@ -47,6 +50,56 @@ CONV = Path(os.environ.get("UGNOTE_CONV_DIR") or (ROOT / "对话记录"))
 HOST = os.environ.get("UGNOTE_HOST") or "127.0.0.1"
 PORT = int(os.environ.get("UGNOTE_PORT") or 8899)
 OUTPUT.mkdir(parents=True, exist_ok=True)
+
+
+# ---------- 访谈原文落盘：一天一个 md，刷新/换设备都能接上 ----------
+def _conv_path(date=None):
+    day = date or time.strftime("%Y-%m-%d")
+    return CONV / (day + ".md")
+
+
+def conv_load(date=None):
+    """读当天访谈记录 -> [{role, text}]；读不出来就当没有"""
+    p = _conv_path(date)
+    if not p.exists():
+        return []
+    out, cur = [], None
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return []
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("**我**："):
+            cur = {"role": "user", "text": s[len("**我**："):].strip()}
+            out.append(cur)
+        elif s.startswith("**树洞**："):
+            cur = {"role": "assistant", "text": s[len("**树洞**："):].strip()}
+            out.append(cur)
+        elif cur is not None:
+            cur["text"] = (cur["text"] + " " + s).strip()
+    return [x for x in out if x["text"]]
+
+
+def conv_append(role, text):
+    """往当天文件里追一条：一句一行，换行压成空格，方便以后再读回来"""
+    p = _conv_path()
+    who = "我" if role == "user" else "树洞"
+    line = "**" + who + "**：" + " ".join((text or "").split())
+    if not line.endswith("\n"):
+        line += "\n"
+    try:
+        if not p.exists():
+            CONV.mkdir(parents=True, exist_ok=True)
+            p.write_text("# " + time.strftime("%Y-%m-%d") + "\n\n" + line, encoding="utf-8")
+        else:
+            with p.open("a", encoding="utf-8") as f:
+                f.write(line)
+        return True
+    except Exception:
+        return False
 
 # 访问密码：UGNOTE_PASSWORD 环境变量可改；默认 123456。设为空字符串则关闭口令
 _PW = os.environ.get("UGNOTE_PASSWORD")
@@ -496,6 +549,18 @@ WX_CONV_FILE = storage.DATA / "wechat_conv.json"
 def _truthy(v):
     return str(v or "").strip().lower() in ("1", "true", "yes", "on")
 
+
+def _int_in_range(v, lo, hi, dflt):
+    """把随便传来的值压成范围内的整数：'9999' → hi，'abc' → dflt"""
+    s = re.sub(r"[^0-9]", "", str(v or ""))[:2]
+    if not s:
+        return dflt
+    try:
+        n = int(s)
+    except Exception:
+        return dflt
+    return max(lo, min(hi, n))
+
 WX_SYS_PROMPT = """你是用户微信里的日记助手。用户会在微信里随口说今天发生了什么、想到什么、心情怎么样。
 
 要求：
@@ -561,6 +626,11 @@ def wx_chat(text):
 
     history.append({"role": "assistant", "content": content})
     _wx_save_history(history)
+    # 微信里说的话也要变成记忆落叶，不然只有网页那半边在记
+    try:
+        _wx_maybe_remember(history, base, key, model)
+    except Exception:
+        pass
     return content
 
 
@@ -703,20 +773,46 @@ def wx_digest(date=None, force=False):
 
 
 def _digest_clock():
-    """每天到点提炼一次；启动时补上没提炼的日子"""
+    """每天到点提炼一次；启动时补上没提炼的日子
+
+    到点后每分钟看一次：这天还没写成就一直等，聊够 3 句的下一分钟就写，
+    写成了就记进 wx_digest.json，之后当天不再碰。
+    """
     threading.Thread(target=_digest_boot, daemon=True).start()
-    last = ""
+    said = ""
+    next_try = 0          # AI 报错时退避，别每分钟烧一次
     while True:
         try:
             cfg = storage.load_config()
-            hour = int(float(cfg.get("wx_digest_hour") or 22))
+            try:
+                hour = int(float(cfg.get("wx_digest_hour") or 22))
+            except Exception:
+                hour = 22
+            try:
+                minute = int(float(cfg.get("wx_digest_min") or 0))
+            except Exception:
+                minute = 0
+            hour = max(0, min(23, hour))
+            minute = max(0, min(59, minute))
+            now = time.localtime()
             today = time.strftime("%Y-%m-%d")
-            if time.localtime().tm_hour >= hour and last != today and today not in _digest_state():
-                last = today
-                wx_digest(date=today)
-        except Exception:
-            pass
-        time.sleep(240)
+            due = now.tm_hour * 60 + now.tm_min >= hour * 60 + minute
+            if due and today not in _digest_state() and time.time() >= next_try:
+                r = wx_digest(date=today) or {}
+                rs = r.get("results") or []
+                msg = str((rs[0] if rs else {}).get("skip")
+                          or (rs[0] if rs else {}).get("error")
+                          or r.get("note") or r.get("error") or "")
+                if msg and msg != said:          # 同样的结果只喊一次，别每分钟刷屏
+                    said = msg
+                    print("[提炼] %s %s" % (today, msg), flush=True)
+                if any(x.get("ok") for x in rs):
+                    said = ""
+                elif any(x.get("error") for x in rs) or (r.get("ok") is False and r.get("error")):
+                    next_try = time.time() + 600   # 报错了就歇十分钟
+        except Exception as e:
+            print("[提炼] 出错了：%r" % (e,), flush=True)
+        time.sleep(60)
 
 
 def _digest_boot():
@@ -725,6 +821,84 @@ def _digest_boot():
         wx_digest()        # 补前天 / 昨天没提炼的
     except Exception:
         pass
+
+
+# ---------------- 自动记忆（网页访谈和微信共用同一套判断） ----------------
+def memories_auto(transcript, base, key, model, source="AI自动"):
+    """一段对话 → 该记的记进记忆库。返回 {ok, added, bumped, removed, candidates}"""
+    transcript = (transcript or "").strip()
+    if len(transcript) < 60:
+        return {"ok": True, "added": [], "bumped": [], "skipped": "对话太短"}
+    if not (base and key and model):
+        return {"ok": False, "error": "还没配 AI"}
+
+    existing = storage.list_memories(prune=False)[:24]
+    existing_txt = "\n".join(
+        f"{i.get('id')} | {i.get('category') or '其他'} | {i['text']} | "
+        f"{'长期' if (i.get('term') or 'short') == 'long' else '短期'} | "
+        f"提到{i.get('weight') or 1}次"
+        for i in existing) or "（空，这是第一条记忆）"
+    prompt = (MEMORY_AUTO_PROMPT
+              .replace("{existing}", existing_txt)
+              .replace("{transcript}", transcript))
+    content, err = call_chat(base, key, model,
+                             [{"role": "user", "content": prompt}], 0.2)
+    if err:
+        return {"ok": False, "error": err}
+    cands = parse_json_array(content)
+    for c in cands:
+        if isinstance(c, dict) and not c.get("source"):
+            c["source"] = source          # 记忆星图上能看出来是微信里说的
+    res = storage.merge_memories(cands)
+    return {"ok": True, "added": res["added"], "bumped": res["bumped"],
+            "removed": res.get("removed", []), "skipped": res.get("skipped", []),
+            "candidates": cands,
+            "total": len(storage.list_memories(prune=False))}
+
+
+# 微信这边每说两句就让 AI 顺手捞一次，和网页访谈的节奏对齐
+_WX_REMEMBER = {"n": 0, "busy": False, "lock": threading.Lock()}
+
+
+def _wx_transcript(history, limit=14):
+    lines = []
+    for m in (history or [])[-limit:]:
+        who = "我" if m.get("role") == "user" else "AI"
+        lines.append("%s：%s" % (who, (m.get("text") or "").replace("\n", " ")))
+    return "\n".join(lines)
+
+
+def _wx_maybe_remember(history, base, key, model):
+    """每两条微信消息触发一次自动记忆，放到后台线程，不拖慢回复"""
+    with _WX_REMEMBER["lock"]:
+        _WX_REMEMBER["n"] += 1
+        nth = _WX_REMEMBER["n"]
+    if nth % 2 != 0 or _WX_REMEMBER["busy"]:
+        return
+    transcript = _wx_transcript(history)
+    if len(transcript.strip()) < 60:
+        return
+
+    def run():
+        _WX_REMEMBER["busy"] = True
+        try:
+            r = memories_auto(transcript, base, key, model, source="微信")
+            try:
+                WX._log("memory", action="auto",
+                        added=len((r or {}).get("added") or []),
+                        bumped=len((r or {}).get("bumped") or []),
+                        error=(r or {}).get("error") or "")
+            except Exception:
+                pass
+        except Exception as e:
+            try:
+                WX._log("error", action="memory", error=repr(e))
+            except Exception:
+                pass
+        finally:
+            _WX_REMEMBER["busy"] = False
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -875,6 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
             self._file(f)
         elif p == "/api/health":
             self._json({"ok": True, "time": int(time.time()),
+                        "version": APP_VERSION, "build": APP_BUILD,
                         "authRequired": bool(AUTH_PASSWORD)})
         elif p == "/api/session":
             data = {"ok": True, "authRequired": bool(AUTH_PASSWORD),
@@ -939,6 +1114,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "items": storage.list_suggestions()})
         elif p == "/api/memories":
             self._json({"ok": True, "items": storage.list_memories()})
+        elif p == "/api/conv":
+            self.h_conv_get()
         elif p.startswith("/media/"):
             rel = unquote(p[len("/media/"):])
             f = storage.media_file(rel)
@@ -1003,6 +1180,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/wechat/probe": self.h_wx_probe,
                 "/api/wechat/avatar": self.h_wx_avatar,
                 "/api/wechat/digest": self.h_wx_digest,
+                "/api/conv": self.h_conv_add,
             }.get(p)
             if route:
                 route()
@@ -1077,6 +1255,8 @@ class Handler(BaseHTTPRequestHandler):
             elif p.startswith("/api/todos/"):
                 tid = self._path_id("/api/todos/")
                 self._json({"ok": storage.delete_todo(tid)})
+            elif p == "/api/conv":
+                self.h_conv_clear()
             else:
                 self._json({"ok": False, "error": "not found"}, 404)
         except Exception as e:
@@ -1091,6 +1271,10 @@ class Handler(BaseHTTPRequestHandler):
             if k in raw:
                 v = raw[k]
                 cfg[k] = "" if v is None else str(v)
+        # 提炼时间只收整数，越界的直接压回范围，别让一串乱数字存进来
+        for k, hi, dflt in (("wx_digest_hour", 23, 22), ("wx_digest_min", 59, 0)):
+            if k in raw:
+                cfg[k] = str(_int_in_range(cfg.get(k), 0, hi, dflt))
         storage.save_config(cfg)
         try:      # 主动消息的开关/间隔改完立刻生效，不用重启
             WX.configure({"enabled": _truthy(cfg.get("wx_proactive")),
@@ -1316,6 +1500,31 @@ class Handler(BaseHTTPRequestHandler):
         self._json(wx_digest(date=(d.get("date") or "").strip() or None,
                              force=bool(d.get("force"))))
 
+    def h_conv_get(self):
+        qs = parse_qs(urlparse(self.path).query)
+        date = (qs.get("date") or [""])[0].strip() or None
+        self._json({"ok": True, "date": date or time.strftime("%Y-%m-%d"),
+                    "items": conv_load(date)})
+
+    def h_conv_add(self):
+        d = self._body()
+        text = (d.get("text") or "").strip()
+        if not text:
+            self._json({"ok": False, "error": "空内容"})
+            return
+        ok = conv_append(d.get("role") or "user", text)
+        self._json({"ok": ok, "error": "" if ok else "写不进对话记录目录"})
+
+    def h_conv_clear(self):
+        p = _conv_path()
+        try:
+            if p.exists():
+                p.unlink()
+        except Exception as e:
+            self._json({"ok": False, "error": str(e)})
+            return
+        self._json({"ok": True})
+
     def h_memory_add(self):
         d = self._body()
         item = storage.add_memory(d.get("text", ""), d.get("category") or "其他",
@@ -1337,29 +1546,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(transcript.strip()) < 60:
             self._json({"ok": True, "added": [], "bumped": [], "skipped": "对话太短"})
             return
-
-        existing = storage.list_memories(prune=False)[:24]
-        existing_txt = "\n".join(
-            f"{i.get('id')} | {i.get('category') or '其他'} | {i['text']} | "
-            f"{'长期' if (i.get('term') or 'short') == 'long' else '短期'} | "
-            f"提到{i.get('weight') or 1}次"
-            for i in existing) or "（空，这是第一条记忆）"
-        prompt = (MEMORY_AUTO_PROMPT
-                  .replace("{existing}", existing_txt)
-                  .replace("{transcript}", transcript))
-        content, err = call_chat(
-            *self._ai(d),
-            [{"role": "user", "content": prompt}], 0.2,
-        )
-        if err:
-            self._json({"ok": False, "error": err})
-            return
-        cands = parse_json_array(content)
-        res = storage.merge_memories(cands)
-        self._json({"ok": True, "added": res["added"], "bumped": res["bumped"],
-                    "removed": res.get("removed", []), "skipped": res.get("skipped", []),
-                    "candidates": cands,
-                    "total": len(storage.list_memories(prune=False))})
+        self._json(memories_auto(transcript, *self._ai(d)))
 
 
     def h_log_image(self):
@@ -1386,7 +1573,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_log_save(self):
         d = self._body()
-        res = storage.save_log(d.get("title", ""), d.get("markdown", ""), d.get("tags"),
+        # 字段名兼容：正文以前只认 markdown，别的客户端传 content 会存成空篇
+        md = d.get("markdown")
+        if md is None:
+            md = d.get("content") or d.get("md") or ""
+        res = storage.save_log(d.get("title", ""), md, d.get("tags"),
                                event_date=d.get("eventDate"), approx=bool(d.get("approx")))
         self._json({"ok": True, "item": res})
 
@@ -1652,3 +1843,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
