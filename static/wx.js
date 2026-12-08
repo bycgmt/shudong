@@ -278,20 +278,15 @@
     }
 
     if ($("btnWxDigest")) {
-      var wxDigestForce = false;
       $("btnWxDigest").addEventListener("click", function () {
         $("btnWxDigest").disabled = true;
-        showBar("bar9", wxDigestForce ? "正在重做今天那篇微信日记…" : "正在提炼微信记录…", "warn");
-        var payload = "{}";
-        if (wxDigestForce) {
-          var t = new Date();
-          var ymd = t.getFullYear() + "-" + ("0" + (t.getMonth() + 1)).slice(-2) + "-" + ("0" + t.getDate()).slice(-2);
-          payload = JSON.stringify({ date: ymd, force: true });
-        }
+        showBar("bar9", "正在提炼今天的微信记录…", "warn");
+        var t = new Date();
+        var ymd = t.getFullYear() + "-" + ("0" + (t.getMonth() + 1)).slice(-2) + "-" + ("0" + t.getDate()).slice(-2);
         api("/api/wechat/digest", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: payload
+          body: JSON.stringify({ date: ymd })
         }).then(function (r) {
           if (!r || !r.ok) {
             showBar("bar9", "没提炼成：" + ((r && r.error) || "未知原因"), "err");
@@ -302,23 +297,15 @@
           const sk = rs.filter(function (x) { return x.skip || x.error; });
           if (!ok.length) {
             if (!rs.length) {
-              showBar("bar9", "今天微信里还没有能提炼的记录，先攒着；聊够了到点会自己写。", "warn");
+              showBar("bar9", "今天没有待提炼的记录。", "warn");
               return;
             }
-            const why = sk.map(function (x) { return x.date + " " + (x.skip || x.error); }).join("；");
-            const repeatable = sk.some(function (x) {
-              return String(x.skip || "").indexOf("已经提炼") >= 0;
-            });
-            if (repeatable && !wxDigestForce) {
-              wxDigestForce = true;
-              showBar("bar9", why + "　再点一次会覆盖重做今天那篇。", "warn");
-            } else {
-              showBar("bar9", why, "warn");
-            }
+            showBar("bar9", sk.map(function (x) { return x.date + " " + (x.skip || x.error); }).join("；"), "warn");
             return;
           }
-          wxDigestForce = false;
-          showBar("bar9", "写好了：" + ok.map(function (x) { return x.title; }).join("、") + "，去日志库看", "ok");
+          const redone = ok.some(function (x) { return x.redo; });
+          showBar("bar9", (redone ? "重写好了：" : "写好了：") +
+            ok.map(function (x) { return x.title; }).join("、") + "，去日志库看", "ok");
           if (typeof refreshLogs === "function") {
             try { refreshLogs(false); } catch (e) {}
           }

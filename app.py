@@ -42,7 +42,7 @@ import importers
 import wechat
 import qrlib
 
-APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.6").strip()
+APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.7").strip()
 APP_BUILD = (os.environ.get("UGNOTE_BUILD") or "").strip()
 
 ROOT = Path(__file__).parent
@@ -919,6 +919,9 @@ WX_DIGEST_PROMPT = """把用户今天在微信里聊天的内容，整理成一�
 5. 直接给正文 markdown：不要标题行（标题系统另加），不要解释你在做什么。"""
 
 
+_DIGEST_LOCK = threading.Lock()      # 提炼一次只跑一个，别让定时和手点撞成两篇
+
+
 def _digest_state():
     try:
         d = json.loads(WX_DIGEST_FILE.read_text("utf-8"))
@@ -938,7 +941,12 @@ def _digest_save(st):
 
 def wx_digest(date=None, force=False):
     """把微信记录整理成日记。
-    date=None → 把还没提炼的日子补上（最多 3 天）；force=True 才允许重提炼。"""
+    date=None → 把还没提炼的日子补上（最多 3 天）；force=True 才允许重提炼（覆盖当天那篇）。"""
+    with _DIGEST_LOCK:          # 定时和「立即提炼」可能同时来，别各写一篇
+        return _wx_digest_do(date, force)
+
+
+def _wx_digest_do(date, force):
     cfg = storage.load_config()
     base, key, model = cfg.get("base") or "", cfg.get("key") or "", cfg.get("model") or ""
     if not (base and key and model):
@@ -954,9 +962,15 @@ def wx_digest(date=None, force=False):
 
     out = []
     for d in days:
-        if d in st and not force:
-            out.append({"date": d, "skip": "这天已经提炼过了，不重复写"})
-            continue
+        do_force = force
+        if d in st and not do_force:
+            # 提炼完又聊了新的：直接重写那篇，别让用户点两下也没反应
+            now_n = len([m for m in WX.day_msgs(d) if m.get("role") == "user"])
+            if now_n > int((st.get(d) or {}).get("n") or 0):
+                do_force = True
+            else:
+                out.append({"date": d, "skip": "这篇已经是最新的了，提炼之后没再聊新的"})
+                continue
         msgs = WX.day_msgs(d)
         users = [m for m in msgs if m.get("role") == "user"]
         if len(users) < WX_MIN_UTTER:
@@ -982,11 +996,18 @@ def wx_digest(date=None, force=False):
             continue
 
         title = "微信 · " + d
-        res = storage.save_log(title, content, tags=["微信"], event_date=d)
+        # 重做就改原来那篇，别在日志库里堆出「· 2」「· 3」
+        old = (st.get(d) or {}).get("log") or ""
+        res = None
+        if do_force and old:
+            res = storage.update_log(old, title=title, markdown=content, event_date=d)
+        if not res:
+            res = storage.save_log(title, content, tags=["微信"], event_date=d)
         lid = (res or {}).get("id") or title
         st[d] = {"at": int(time.time()), "log": lid, "n": len(users)}
         _digest_save(st)
-        out.append({"date": d, "ok": True, "title": title, "id": lid, "n": len(users)})
+        out.append({"date": d, "ok": True, "title": title, "id": lid, "n": len(users),
+                    "redo": bool(do_force and old)})
 
     return {"ok": True, "results": out}
 
