@@ -19,7 +19,7 @@ RUN apk add --no-cache tzdata \
 
 WORKDIR /app
 
-COPY app.py storage.py exporters.py importers.py ugnote_lib.py ./
+COPY app.py storage.py exporters.py importers.py ugnote_lib.py wechat.py qrlib.py aes_ecb.py ./
 COPY static ./static
 
 RUN mkdir -p /data /logs /out /conv
