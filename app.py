@@ -42,7 +42,7 @@ import importers
 import wechat
 import qrlib
 
-APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.7").strip()
+APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.8").strip()
 APP_BUILD = (os.environ.get("UGNOTE_BUILD") or "").strip()
 
 ROOT = Path(__file__).parent
@@ -916,7 +916,8 @@ WX_DIGEST_PROMPT = """把用户今天在微信里聊天的内容，整理成一�
 2. 只写对话里真实出现过的事、想法、情绪，没提到的不许编。
 3. 按事情分段，二到四段；不要逐句复述、不要流水账、不要写成对话体。
 4. 口语照原样留着，别改成书面腔；不确定的时间别写死。
-5. 直接给正文 markdown：不要标题行（标题系统另加），不要解释你在做什么。"""
+5. 直接给正文 markdown：不要标题行（标题系统另加），不要解释你在做什么。
+6. 他发过图片的话，把图里看得出来的东西自然写进日记（吃了啥、天气怎么样、去了哪儿），别写成「发了一张图」。"""
 
 
 _DIGEST_LOCK = threading.Lock()      # 提炼一次只跑一个，别让定时和手点撞成两篇
@@ -983,14 +984,32 @@ def _wx_digest_do(date, force):
             lines.append("%s：%s" % (who, (m.get("text") or "").replace("\n", " ")))
         convo = "\n".join(lines)
 
-        content, err = call_chat(base, key, model,
-                                 [{"role": "system", "content": WX_DIGEST_PROMPT},
-                                  {"role": "user", "content": "日期：%s\n\n%s" % (d, convo)}],
-                                 0.7, 180)
+        # 那天发过来的图也一起给模型看，不然日记里就只剩一句「[图片] xx.jpg」
+        pics = []
+        for m in msgs[-200:]:
+            if m.get("kind") != "image":
+                continue
+            url = _data_url((m.get("media") or {}).get("path") or "", 4 * 1024 * 1024)
+            if url:
+                pics.append(url)
+        pics = pics[-4:]        # 最多带最近 4 张，别把一天几十张全塞进去
+
+        ask = "日期：%s\n\n%s" % (d, convo)
+        if pics:
+            ask = ([{"type": "text", "text": ask}] +
+                   [{"type": "image_url", "image_url": {"url": u}} for u in pics])
+        said, err = call_chat(base, key, model,
+                              [{"role": "system", "content": WX_DIGEST_PROMPT},
+                               {"role": "user", "content": ask}], 0.7, 180)
+        if err and pics:        # 模型不吃图就退回纯文字，别整篇写不出来
+            said, err = call_chat(base, key, model,
+                                  [{"role": "system", "content": WX_DIGEST_PROMPT},
+                                   {"role": "user", "content": "日期：%s\n\n%s" % (d, convo)}],
+                                  0.7, 180)
         if err:
             out.append({"date": d, "error": err})
             continue
-        content = (content or "").strip()
+        content = (said or "").strip()
         if not content:
             out.append({"date": d, "error": "AI 返回空"})
             continue
@@ -1004,6 +1023,21 @@ def _wx_digest_do(date, force):
         if not res:
             res = storage.save_log(title, content, tags=["微信"], event_date=d)
         lid = (res or {}).get("id") or title
+        # 那天发过的图也贴进日记底下：模型看不了图的接口，至少日记里还留着照片
+        shots = []
+        for u in pics:
+            try:
+                rel, _ = storage.save_log_image(lid, u)
+            except Exception:
+                rel = None
+            if rel:
+                shots.append("![](%s)" % rel)
+        if shots:
+            content = content.rstrip() + "\n\n" + "\n".join(shots) + "\n"
+            try:
+                storage.update_log(lid, markdown=content)
+            except Exception:
+                pass
         st[d] = {"at": int(time.time()), "log": lid, "n": len(users)}
         _digest_save(st)
         out.append({"date": d, "ok": True, "title": title, "id": lid, "n": len(users),
@@ -1064,10 +1098,10 @@ def _digest_boot():
 
 
 # ---------------- 自动记忆（网页访谈和微信共用同一套判断） ----------------
-def memories_auto(transcript, base, key, model, source="AI自动"):
+def memories_auto(transcript, base, key, model, source="AI自动", min_len=60):
     """一段对话 → 该记的记进记忆库。返回 {ok, added, bumped, removed, candidates}"""
     transcript = (transcript or "").strip()
-    if len(transcript) < 60:
+    if len(transcript) < min_len:
         return {"ok": True, "added": [], "bumped": [], "skipped": "对话太短"}
     if not (base and key and model):
         return {"ok": False, "error": "还没配 AI"}
@@ -1101,10 +1135,17 @@ _WX_REMEMBER = {"n": 0, "busy": False, "lock": threading.Lock()}
 
 
 def _wx_transcript(history, limit=14):
+    """对话记录拼成一段文字。注意存的是 content 字段，不是 text"""
     lines = []
     for m in (history or [])[-limit:]:
-        who = "我" if m.get("role") == "user" else "AI"
-        lines.append("%s：%s" % (who, (m.get("text") or "").replace("\n", " ")))
+        c = m.get("content")
+        if isinstance(c, list):
+            c = " ".join(p.get("text") or "" for p in c
+                         if isinstance(p, dict) and p.get("type") == "text")
+        if not isinstance(c, str) or not c.strip():
+            c = m.get("text") or ""
+        lines.append("%s：%s" % ("我" if m.get("role") == "user" else "AI",
+                                (c or "").replace("\n", " ")))
     return "\n".join(lines)
 
 
@@ -1116,13 +1157,13 @@ def _wx_maybe_remember(history, base, key, model):
     if nth % 2 != 0 or _WX_REMEMBER["busy"]:
         return
     transcript = _wx_transcript(history)
-    if len(transcript.strip()) < 60:
+    if len(transcript.strip()) < 30:
         return
 
     def run():
         _WX_REMEMBER["busy"] = True
         try:
-            r = memories_auto(transcript, base, key, model, source="微信")
+            r = memories_auto(transcript, base, key, model, source="微信", min_len=30)
             try:
                 WX._log("memory", action="auto",
                         added=len((r or {}).get("added") or []),
