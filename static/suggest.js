@@ -118,6 +118,30 @@ async function refreshSuggestions(render) {
   } catch (e) { /* 未登录时忽略 */ }
 }
 
+/* 建议放了两天，进页面时让后端在后台换一批；换好了自己回来取 */
+let _sugAutoAsked = false;
+async function autoRefreshSuggestions() {
+  if (_sugAutoAsked) return;
+  _sugAutoAsked = true;
+  try {
+    const r = await api("/api/suggestions/auto", "POST", {});
+    if (!r || !r.started) return;
+    const box = $("sugList");
+    const empty = !(ST.suggestions || []).length;
+    if (empty && box) {
+      box.innerHTML = '<div class="mem-empty sug-loading">这批放挺久了，AI 正在照着你最近的日志重新想，几十秒…</div>';
+    }
+    // 后台在跑，隔一会儿回来取一次，取到就停
+    let tries = 0;
+    const tick = async () => {
+      tries += 1;
+      await refreshSuggestions(true);
+      if (!(ST.suggestions || []).length && tries < 5) setTimeout(tick, 12000);
+    };
+    setTimeout(tick, 10000);
+  } catch (e) { /* 没登录或接口没起来，就算了 */ }
+}
+
 async function generateSuggestions() {
   const baseEl = $("base"), keyEl = $("key"), modelEl = $("model");
   const base = baseEl ? baseEl.value.trim() : "";
@@ -342,9 +366,10 @@ function initSuggest() {
   $("todoPrev").addEventListener("click", () => { todoPage -= 1; renderTodos(); });
   $("todoNext").addEventListener("click", () => { todoPage += 1; renderTodos(); });
   // 每次切到「建议 · 待办」都拉一次最新数据再渲染
-  hooks.plan = () => { refreshSuggestions(); refreshTodos(); };
+  hooks.plan = () => { refreshSuggestions(); refreshTodos(); autoRefreshSuggestions(); };
   refreshSuggestions();
   refreshTodos();
+  autoRefreshSuggestions();
 }
 
 document.addEventListener("DOMContentLoaded", initSuggest);

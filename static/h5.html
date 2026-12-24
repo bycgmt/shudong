@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-title" content="树洞日志">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="manifest" href="/static/manifest.webmanifest">
-<link rel="stylesheet" href="/static/style.css?v=85">
+<link rel="stylesheet" href="/static/style.css?v=86">
 </head>
 <body class="as-h5">
 <div class="auth-mask" id="authMask" hidden>
@@ -247,7 +247,10 @@
               <button class="ghost tiny" id="logNext">下一页</button>
             </div>
             <div class="log-manage-bar" id="logManageBar" hidden>
-              <span class="meta" id="logSelCount">没选</span>
+              <div class="row" style="flex:0 0 auto;gap:8px;align-items:center">
+                <span class="meta" id="logSelCount">没选</span>
+                <button class="ghost tiny" id="btnLogSelAll">全选</button>
+              </div>
               <div class="row" style="flex:0 0 auto;gap:8px">
                 <button class="ghost tiny" id="btnLogAiBatch">AI 整理</button>
                 <button class="ghost tiny log-del-btn" id="btnLogDelBatch">删除</button>
@@ -744,9 +747,9 @@
 </div>
 <script src="/static/core.js?v=24"></script>
 <script src="/static/chat.js?v=21"></script>
-<script src="/static/memory.js?v=11"></script>
-<script src="/static/logs.js?v=22"></script>
-<script src="/static/suggest.js?v=22"></script>
+<script src="/static/memory.js?v=12"></script>
+<script src="/static/logs.js?v=23"></script>
+<script src="/static/suggest.js?v=23"></script>
 <script src="/static/export.js?v=19"></script>
 <script src="/static/wx.js?v=6"></script>
 <script src="/static/tour.js?v=18"></script>

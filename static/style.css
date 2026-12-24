@@ -520,9 +520,10 @@ body:not(.as-h5) .log-edit-tools .tiny-save{padding:9px 22px;font-size:13px;bord
 }
 .bg-leaf img{width:100%;height:auto;display:block}
 /* 落叶图：本地资源包 static/leaves，图片自带透明底 */
+/* 每片叶子的歪法由 JS 算出来塞进 --rot，同一片叶子刷新后还是原来的角度 */
 .mem-dot .leaf-img{
   display:block;width:1em;height:1em;object-fit:contain;
-  pointer-events:none;transform:rotate(-6deg);
+  pointer-events:none;transform:rotate(var(--rot, -6deg));
   filter:saturate(1.22) contrast(1.12) brightness(.97);
 }
 .mem-dot .label{

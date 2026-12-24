@@ -38,8 +38,26 @@ let logManage = false;
 const logSel = new Set();
 
 function updateSelCount() {
-  if (!$("logSelCount")) return;
-  $("logSelCount").textContent = logSel.size ? `已选 ${logSel.size} 篇` : "没选";
+  if ($("logSelCount")) {
+    $("logSelCount").textContent = logSel.size ? `已选 ${logSel.size} 篇` : "没选";
+  }
+  const btn = $("btnLogSelAll");
+  if (!btn) return;
+  const items = viewLogs();
+  const all = items.length > 0 && items.every((it) => logSel.has(it.id));
+  btn.textContent = all ? "取消全选" : (items.length ? `全选 ${items.length} 篇` : "全选");
+  btn.classList.toggle("on", all);
+}
+
+/* 全选当前这批（搜索时选中的是搜出来的全部，不只是一页） */
+function toggleSelAllLogs() {
+  const items = viewLogs();
+  if (!items.length) return;
+  const all = items.every((it) => logSel.has(it.id));
+  if (all) logSel.clear();
+  else items.forEach((it) => logSel.add(it.id));
+  renderLogList();
+  updateSelCount();
 }
 
 function setLogManage(on) {
@@ -127,8 +145,14 @@ async function refreshLogs(render) {
   try {
     const r = await api("/api/logs");
     ST.logs = r.items || [];
+    if (logFiltered()) {
+      // 正在搜索/筛选：列表是服务端筛出来的那一批，库里变了必须重跑一遍，
+      // 不然刚删掉的那几篇还留在屏幕上，看着像没删成功
+      await runLogSearch(false, render === false);
+      return;
+    }
     // 没在搜索时，展示列表跟着全量走
-    if (!logFiltered()) ST.logView = null;
+    ST.logView = null;
     if (render !== false) renderLogList();
   } catch (e) {
     showBar("bar5", "读取日志失败：" + e.message, "err");
@@ -136,14 +160,14 @@ async function refreshLogs(render) {
 }
 
 /* 关键词 + 时间范围：交给服务端搜（正文也在里面），结果回来前端分页 */
-async function runLogSearch(resetPage) {
+async function runLogSearch(resetPage, quiet) {
   const q = ($("logSearch").value || "").trim();
   const from = $("logFrom").value || "";
   const to = $("logTo").value || "";
   if (!q && !from && !to) {
     ST.logView = null;
     if (resetPage !== false) logPage = 1;
-    renderLogList();
+    if (!quiet) renderLogList();
     return;
   }
   const qs = new URLSearchParams();
@@ -154,7 +178,7 @@ async function runLogSearch(resetPage) {
     const r = await api("/api/logs?" + qs.toString());
     ST.logView = r.items || [];
     if (resetPage !== false) logPage = 1;
-    renderLogList();
+    if (!quiet) renderLogList();
   } catch (e) {
     showBar("bar5", "搜索失败：" + e.message, "err");
   }
@@ -677,19 +701,24 @@ function exitEditMode() {
   leaveFs();
 }
 
-async function deleteLog() {
-  if (!ST.currentLog) { showBar("bar5", "先从左边选一篇。", "warn"); return; }
-  if (!confirm("删除这篇日志？文件会从磁盘删掉。")) return;
-  await api("/api/logs/" + encodeURIComponent(ST.currentLog), "DELETE");
+/* 右边阅读区清空，回到「选择一篇日志」 */
+function clearLogView() {
   ST.currentLog = null;
   ST.currentContent = "";
-  await refreshLogs(true);
   if ($("logBody")) $("logBody").innerHTML = "";
   if ($("logToc")) $("logToc").innerHTML = "";
   if ($("logEditBox")) $("logEditBox").hidden = true;
   if ($("logTitle")) $("logTitle").textContent = "选择一篇日志";
   if ($("logActions")) $("logActions").hidden = true;
   if (document.body.classList.contains("log-open")) closeLogSheet();
+}
+
+async function deleteLog() {
+  if (!ST.currentLog) { showBar("bar5", "先从左边选一篇。", "warn"); return; }
+  if (!confirm("删除这篇日志？文件会从磁盘删掉。")) return;
+  await api("/api/logs/" + encodeURIComponent(ST.currentLog), "DELETE");
+  await refreshLogs(true);
+  clearLogView();
   if (hooks.export) hooks.export();
 }
 
@@ -706,9 +735,11 @@ async function batchDeleteLogs() {
     } catch (e) {}
     showBar("bar5", `正在删 ${done}/${ids.length}…`, "warn");
   }
+  const hadCur = ids.indexOf(ST.currentLog) >= 0;
   logSel.clear();
   setLogManage(false);
   await refreshLogs(true);
+  if (hadCur) clearLogView();
   if (hooks.export) hooks.export();
   showBar("bar5", `删掉了 ${done} 篇。`, done ? "ok" : "err");
 }
@@ -823,6 +854,7 @@ function initLogs() {
   if ($("btnLogManageDone")) $("btnLogManageDone").addEventListener("click", () => setLogManage(false));
   if ($("btnLogDelBatch")) $("btnLogDelBatch").addEventListener("click", batchDeleteLogs);
   if ($("btnLogAiBatch")) $("btnLogAiBatch").addEventListener("click", batchPolishLogs);
+  if ($("btnLogSelAll")) $("btnLogSelAll").addEventListener("click", toggleSelAllLogs);
 
   // 插图：点按钮选文件 / 粘贴 / 拖进来
   $("logImgPick").addEventListener("click", () => $("logImgFile").click());

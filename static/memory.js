@@ -62,6 +62,25 @@ function hashPos(id) {
   return { x, y, delay, seed: h };
 }
 
+/* 叶子各自歪一点：把 -30°~30° 按顺序均匀铺开，每片再用哈希抖一下。
+   这样几十片叶子也不会挤在同一个角度，看着像地上散落的一堆 */
+function mixStr(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = (h * 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function leafAngleAt(i, n, seed) {
+  if (n <= 1) return -6;
+  const jitter = (seed % 1000) / 1000 - 0.5;   // -0.5 ~ 0.5
+  const t = (i + 0.5 + jitter) / n;            // 0 ~ 1
+  const a = -30 + 60 * t;
+  return Math.round(Math.max(-34, Math.min(34, a)) * 10) / 10;
+}
+
 let editingId = null;
 let memFilter = "全部";
 let knownIds = null;
@@ -81,6 +100,7 @@ function renderStars() {
     el.style.left = s[0] + "%";
     el.style.top = s[1] + "%";
     el.style.width = (28 + (i % 3) * 6) + "px";
+    el.style.transform = "translate(-50%,-50%) rotate(" + leafAngleAt(i, bgSpots.length, i * 7919 + 137) + "deg)";
     const img = document.createElement("img");
     img.src = "/static/leaves/" + bgCats[i % bgCats.length] + ".png";
     img.alt = "";
@@ -132,7 +152,7 @@ function renderStars() {
     return { x: x, y: y };
   }
 
-  items.forEach((m) => {
+  items.forEach((m, i) => {
     const p = hashPos(m.id || m.text || "");
     const ratio = Math.max(0.35, Math.min(1, (m.score || 1) / maxScore));
     const size = 46 + Math.round(ratio * 22);   // 46 ~ 68px
@@ -153,6 +173,7 @@ function renderStars() {
     emo.className = "leaf-img";
     emo.alt = "";
     emo.src = memLeaf(m);
+    emo.style.setProperty("--rot", leafAngleAt(i, items.length, mixStr((m.id || "") + "|" + (m.text || ""))) + "deg");
     dot.appendChild(emo);
 
     const label = document.createElement("span");

@@ -26,6 +26,7 @@ MEM_ARCHIVE = DATA / "memories_archive.json"
 LOG_INDEX = DATA / "logs_index.json"
 TODO_FILE = DATA / "todos.json"
 SUGG_FILE = DATA / "suggestions.json"
+SUGG_META = DATA / "suggest_meta.json"
 CONFIG_FILE = DATA / "config.json"
 
 # AI 接口配置：存在服务端，任何设备 / 浏览器打开都是同一份
@@ -869,6 +870,20 @@ def save_suggestions(cands):
     return fresh
 
 
+def suggest_last_at():
+    """上次生成建议的时间（秒）。没有就返回 0，代表还没生成过"""
+    d = _load(SUGG_META, {})
+    try:
+        return int((d or {}).get("last_at") or 0)
+    except Exception:
+        return 0
+
+
+def set_suggest_last_at(ts=None):
+    with _lock:
+        _save(SUGG_META, {"last_at": int(ts if ts is not None else time.time())})
+
+
 def drop_suggestion(sid):
     with _lock:
         items = _load(SUGG_FILE, [])
@@ -956,3 +971,28 @@ def delete_todo(tid):
             return False
         _save(TODO_FILE, rest)
         return True
+
+
+def find_todo(sid):
+    """按 id 找待办。AI 在微信里只会看到截短的那段 id，所以后缀匹配也算"""
+    s = (sid or "").strip()
+    if not s:
+        return None
+    for t in list_todos():
+        full = t.get("id") or ""
+        if full == s or full == "todo_" + s or full.endswith(s):
+            return t
+    return None
+
+
+def todo_context(limit=20):
+    """给 AI 看的待办清单：只列没做完的，带一小截 id，方便它指哪一条"""
+    items = [t for t in list_todos() if not t.get("done")][:limit]
+    if not items:
+        return ""
+    lines = []
+    for t in items:
+        tid = (t.get("id") or "").replace("todo_", "")
+        tip = (t.get("note") or "").strip()
+        lines.append("- [%s] %s%s" % (tid, t.get("text") or "", ("（备注：" + tip + "）") if tip else ""))
+    return "\n".join(lines)

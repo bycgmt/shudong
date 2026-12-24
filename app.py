@@ -42,7 +42,7 @@ import importers
 import wechat
 import qrlib
 
-APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.9").strip()
+APP_VERSION = (os.environ.get("UGNOTE_VERSION") or "1.3.11").strip()
 APP_BUILD = (os.environ.get("UGNOTE_BUILD") or "").strip()
 
 ROOT = Path(__file__).parent
@@ -438,6 +438,77 @@ SUGGEST_PROMPT = """你在帮「我」想接下来可以做的事。下面是我
 {log_bodies}
 """
 
+# 建议放两天就该换一批了：老看着同一批便签，谁都没劲
+SUG_REFRESH_SEC = 2 * 86400
+# 全处理光了就别等两天，半天后找个空当补一批
+SUG_EMPTY_SEC = 12 * 3600
+
+_SUG_BG = {"on": False, "lock": threading.Lock(), "fail_at": 0}
+
+
+def _suggest_build(base, key, model):
+    """真正跑一次建议生成，返回 (items, err)"""
+    logs = storage.list_logs()[:8]
+    log_lines = "\n".join(f"- {it.get('day','')} {it['title']}" for it in logs) or "（还没有日志）"
+    bodies = []
+    for it in logs[:4]:
+        md = storage.get_log(it["id"]) or ""
+        bodies.append(f"## {it['title']}\n{md[:600]}")
+    body_txt = "\n\n".join(bodies) or "（还没有日志）"
+    prompt = (SUGGEST_PROMPT
+              .replace("{logs}", log_lines)
+              .replace("{memory}", storage.memory_context(limit=20) or "（空）")
+              .replace("{log_bodies}", body_txt))
+    content, err = call_chat(base, key, model,
+                             [{"role": "user", "content": prompt}], 0.7)
+    if err:
+        return None, err
+    cands = []
+    for c in parse_json_array(content):
+        cands.append({"text": c.get("text", ""), "type": c.get("type") or "其他",
+                      "reason": c.get("reason", "")})
+    items = storage.save_suggestions(cands)
+    if items:
+        storage.set_suggest_last_at()
+    return items, ""
+
+
+def _suggest_stale(open_count):
+    idle = time.time() - storage.suggest_last_at()
+    if open_count <= 0:
+        return idle >= SUG_EMPTY_SEC
+    return idle >= SUG_REFRESH_SEC
+
+
+def _suggest_start_bg(base, key, model):
+    """后台跑一批新的建议；已经在跑、或者刚失败过就别再撞了"""
+    with _SUG_BG["lock"]:
+        if _SUG_BG["on"]:
+            return False
+        # 刚才没连上就别每次翻页都去敲一遍，歇一小时再说
+        if time.time() - (_SUG_BG.get("fail_at") or 0) < 3600:
+            return False
+        _SUG_BG["on"] = True
+
+    def _run():
+        try:
+            items, err = _suggest_build(base, key, model)
+            if err:
+                _SUG_BG["fail_at"] = time.time()
+                print("[建议] 自动换一批没成：%s" % err, flush=True)
+            else:
+                _SUG_BG["fail_at"] = 0
+                print("[建议] 自动换了一批：%d 条" % len(items or []), flush=True)
+        except Exception as e:
+            _SUG_BG["fail_at"] = time.time()
+            print("[建议] 自动换一批出错：%s" % e, flush=True)
+        finally:
+            with _SUG_BG["lock"]:
+                _SUG_BG["on"] = False
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True
+
 
 def build_polish_prompt(text, title=""):
     return f"""你在帮「我」把已经写好的一篇日记顺一遍。下面是它的标题和正文。
@@ -578,7 +649,73 @@ WX_SYS_PROMPT = """你是用户微信里的日记助手。用户会在微信里�
 3. 他只是在聊的时候，你顺着聊、该追问就追问；他明确说「记一下／写下来」才给他整理成一段文字。
 4. 他问起以前写过的东西，用下面给的日志目录去找；找不到就直说没写过。
 5. 如果需要看图片、看完整界面、改日志，提醒他去网页。
-6. 不要每次都用「今天过得怎么样」「今天发生了什么」这种开场，也别反复问同一类问题——顺着上面聊过的内容往下走。"""
+6. 不要每次都用「今天过得怎么样」「今天发生了什么」这种开场，也别反复问同一类问题——顺着上面聊过的内容往下走。
+7. 待办你是能改的。他让你记一件要做的事、说做完了、或者说哪条别管了，你照下面的待办清单动手，但**不要自己编 id，也不要在正文里念 id**。动作写在他那句回复的最后，单独一行一条：
+   [[TODO add 具体内容]]
+   [[TODO done 清单里方括号中那串]]
+   [[TODO del 清单里方括号中那串]]
+   没有要动待办的时候就一行都别写，别为了显得勤快硬塞。
+8. 你没有定时能力。到点主动发消息、每天几点提醒、叫你起床这类，一律做不到，而且微信消息本身也不保证一定送得出去。他要是提这种要求，直接说做不到，让他自己在手机上设闹钟；只想要个记录的话，就说「那给你记进待办」，然后按第 7 条写一行 [[TODO add ...]]。别答应「好的我到点提醒你」，也别含糊过去。"""
+
+
+def _wx_todo_block():
+    """把待办清单塞进 system，模型才能知道有哪些事、该动哪一条"""
+    try:
+        body = storage.todo_context(limit=20)
+    except Exception:
+        body = ""
+    if not body:
+        return "【他的待办】现在没有没做完的待办。他要记新的事，就写 [[TODO add ...]]。"
+    return ("【他的待办（只列没做完的）】\n" + body +
+            "\n方括号里那串就是 id，动某一条时原样抄进 [[TODO done ...]] / [[TODO del ...]]。")
+
+
+_WX_TIME_HINT = re.compile(
+    r"(每天|每周|每月|每晚|每早|每隔|定时|闹钟|"
+    r"[0-9零一二两三四五六七八九十百]+\s*[点时點:：]\s*[0-9零一二三四五六七八九十]{0,3}|"
+    r"明天|后天|今晚|明早|下周|下个月|睡前|早上|上午|中午|下午|晚上|"
+    r"[0-9零一二两三四五六七八九十百]+\s*(分钟|小时|钟头|天|周)后)")
+_WX_REMIND_HINT = re.compile(r"(提醒|叫我|喊我|叫醒|通知|闹钟|推我|催我)")
+
+WX_NO_TIMER = ("这个我真做不到——我没有定时器，到点不会自己醒过来找你，"
+              "微信这边也没法保证消息一定送得到你手机上。要准点，手机设个闹钟最稳；"
+              "要是只想让我帮你记着这件事，说一声「记进待办」，我给你放进待办里。")
+
+
+_WX_TODO_RE = re.compile(r"\[\[\s*TODO\s+(add|done|del)\s+([^\]\n]*?)\s*\]\]", re.I)
+
+
+def _wx_apply_todos(reply):
+    """执行模型写在末尾的 [[TODO ...]]，再把指令从回复里抹掉，只留人话"""
+    if not reply or "[[" not in reply:
+        return reply, []
+    done = []
+
+    def _one(m):
+        act = (m.group(1) or "").lower()
+        arg = (m.group(2) or "").strip()
+        if not arg:
+            return ""
+        if act == "add":
+            it = storage.add_todo(arg, source="微信")
+            done.append("已记进待办" if it else "那条待办没加上")
+            return ""
+        t = storage.find_todo(arg)
+        if not t:
+            done.append("没找到那条待办")
+            return ""
+        if act == "done":
+            storage.update_todo(t.get("id"), done=True)
+            done.append("已划掉：" + (t.get("text") or ""))
+        else:
+            storage.delete_todo(t.get("id"))
+            done.append("已删掉：" + (t.get("text") or ""))
+        return ""
+
+    out = _WX_TODO_RE.sub(_one, reply)
+    out = re.sub(r"[ \t]+\n", "\n", out)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    return out, done
 
 
 def _wx_sys_prompt(cfg):
@@ -797,7 +934,15 @@ def wx_chat(payload, meta=None):
     if not (base and key and model):
         return "还没配 AI：打开网页 → 设置，把接口地址、Key、模型填上，我才能说话。"
 
+    # 定时提醒一律挡在前面：模型答应了也发不出去，不如现在就说清楚
+    if text and _WX_TIME_HINT.search(text) and _WX_REMIND_HINT.search(text):
+        return WX_NO_TIMER
+
     sys_prompt = _wx_sys_prompt(cfg)
+    try:
+        sys_prompt += "\n\n" + _wx_todo_block()
+    except Exception:
+        pass
     if images:
         sys_prompt += ("\n\n他这次发了图片。看图说话，别复述图里每样东西，"
                        "挑他大概想说的那一点接话；看不清就直说看不清。")
@@ -829,6 +974,13 @@ def wx_chat(payload, meta=None):
         reply, err = call_chat(base, key, model, messages, 0.6, 240)
     if err:
         return "刚才没答上来：" + err
+
+    # 模型写在末尾的 [[TODO ...]] 在这里落地，指令本身不能让它发给用户
+    reply, todo_done = _wx_apply_todos(reply)
+    if not (reply or "").strip():
+        reply = "记下了。" if todo_done else "嗯。"
+    elif todo_done:
+        reply = reply.rstrip() + "\n（" + "；".join(todo_done[:3]) + "）"
 
     # 历史里只留文字骨架，别把 6MB 的 base64 反复存进对话记录
     hist_line = text
@@ -1515,6 +1667,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/backup/import": self.h_backup_import,
                 "/api/todos": self.h_todo_add,
                 "/api/suggestions/generate": self.h_suggest_generate,
+                "/api/suggestions/auto": self.h_suggest_auto,
                 "/api/wechat/unbind": self.h_wx_unbind,
                 "/api/wechat/probe": self.h_wx_probe,
                 "/api/wechat/avatar": self.h_wx_avatar,
@@ -1666,30 +1819,25 @@ class Handler(BaseHTTPRequestHandler):
     # ------------- AI 建议
     def h_suggest_generate(self):
         d = self._body()
-        logs = storage.list_logs()[:8]
-        log_lines = "\n".join(f"- {it.get('day','')} {it['title']}" for it in logs) or "（还没有日志）"
-        bodies = []
-        for it in logs[:4]:
-            md = storage.get_log(it["id"]) or ""
-            bodies.append(f"## {it['title']}\n{md[:600]}")
-        body_txt = "\n\n".join(bodies) or "（还没有日志）"
-        prompt = (SUGGEST_PROMPT
-                  .replace("{logs}", log_lines)
-                  .replace("{memory}", storage.memory_context(limit=20) or "（空）")
-                  .replace("{log_bodies}", body_txt))
-        content, err = call_chat(
-            *self._ai(d),
-            [{"role": "user", "content": prompt}], 0.7)
+        items, err = _suggest_build(*self._ai(d))
         if err:
             self._json({"ok": False, "error": err})
             return
-        raw = parse_json_array(content)
-        cands = []
-        for c in raw:
-            cands.append({"text": c.get("text", ""), "type": c.get("type") or "其他",
-                          "reason": c.get("reason", "")})
-        items = storage.save_suggestions(cands)
         self._json({"ok": True, "items": items})
+
+    def h_suggest_auto(self):
+        """进页面时问一句：这批建议是不是放太久了？放久了就后台换一批"""
+        items = storage.list_suggestions()
+        base, key, model = self._ai({})
+        if not (base and key and model):
+            self._json({"ok": True, "items": items, "started": False, "reason": "no_ai"})
+            return
+        if not _suggest_stale(len(items)):
+            self._json({"ok": True, "items": items, "started": False, "reason": "fresh"})
+            return
+        started = _suggest_start_bg(base, key, model)
+        self._json({"ok": True, "items": items, "started": started,
+                    "reason": "" if started else "busy"})
 
     # -------- 具体处理
     def _ai(self, d):
